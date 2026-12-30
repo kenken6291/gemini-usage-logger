@@ -1,6 +1,13 @@
 (function () {
   "use strict";
   const cfg = window.APP_CONFIG || {};
+
+  // 更新したら先頭に1件足す。先頭が現在のバージョンになる（index.html の ?v= も同じ番号にする）
+  const VERSIONS = [
+    { v: "2.1.0", date: "2026-12-31", notes: ["バージョン情報と更新履歴を追加"] },
+    { v: "2.0.0", date: "2026-12-31", notes: ["サイトごとの利用料の推移をグラフで表示", "暗証番号による閲覧制限を追加", "各サイト用の記録コードを作る「サイトを追加」画面を追加"] },
+    { v: "1.0.0", date: "", notes: ["Gemini の呼び出しとスプレッドシートへの記録（送信テスト）"] },
+  ];
   const $ = (id) => document.getElementById(id);
   const OTHER = "その他";
   const MAX_SERIES = 7;
@@ -158,6 +165,8 @@
     $("fSite").replaceChildren(el("option", { value: "" }, "すべて"), ...order.slice().sort().map((s) => el("option", { value: s }, s)));
     $("fSite").value = totals.has(keep) ? keep : "";
 
+    // 2.0.0 の Code.gs はバージョンを返さない
+    if (!demo) $("verGas").textContent = d.version ? "v" + d.version + "（" + d.versionDate + "）" : "v2.0.0";
     if (d.spreadsheetId) $("sheetId").value = d.spreadsheetId;
     $("login").hidden = true;
     $("dash").hidden = false;
@@ -573,6 +582,15 @@
       $("sendBtn").disabled = false;
     }
   });
+
+  /* ---------- バージョン情報 ---------- */
+
+  const now = VERSIONS[0];
+  $("verLine").textContent = "Gemini 検針票　v" + now.v;
+  $("verWeb").textContent = "v" + now.v + "（" + now.date + "）";
+  $("verLog").replaceChildren(...VERSIONS.map((x) => el("div", { class: "ver-item" },
+    el("b", {}, "v" + x.v), " ", el("span", { class: "muted" }, x.date),
+    el("ul", {}, ...x.notes.map((t) => el("li", {}, t))))));
 
   /* ---------- 開始 ---------- */
 

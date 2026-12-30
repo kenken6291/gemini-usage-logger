@@ -12,6 +12,10 @@
  * 初回と更新時は setup() を1回実行してください。
  */
 
+// 画面の「バージョン情報」に表示されます
+const APP_VERSION = '2.1.0';
+const APP_VERSION_DATE = '2026-12-31';
+
 const LOG_HEADERS = [
   '日時(JST)', 'アプリ名', 'プロジェクト目安', 'モデル名', 'HTTPステータス', '成否',
   '入力トークン', '出力トークン', '合計トークン', '処理時間(ms)', 'APIキー末尾', 'エラー内容',
@@ -380,6 +384,8 @@ function getUsage_() {
 
   return {
     ok: true,
+    version: APP_VERSION,
+    versionDate: APP_VERSION_DATE,
     generatedAt: Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm'),
     usdJpy: Number(PropertiesService.getScriptProperties().getProperty('USD_JPY')) || 162.5,
     rows: Object.keys(groups).map(function (k) { return groups[k]; }),

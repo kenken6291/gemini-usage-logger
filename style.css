@@ -130,3 +130,13 @@ pre { margin: 12px 0 0; padding: 14px; background: var(--bg); border-radius: 8px
   .sites td:nth-child(2) { padding-right: 12px; }
 }
 @media (max-width: 420px) { .login-row { flex-direction: column; } }
+
+/* バージョン情報 */
+.ver { padding-bottom: 40px; font-size: .9375rem; }
+.ver > details { border-top: 1px solid var(--line); padding-top: 10px; }
+.ver summary { font-weight: 400; color: var(--muted); }
+.ver h2 { font-size: 1rem; margin-top: 16px; }
+.ver-now { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 10px 0 0; }
+.ver-now dd { font-size: 1rem; }
+.ver-item { margin-top: 10px; }
+.ver-item ul { margin: 2px 0 0; padding-left: 1.4em; }
