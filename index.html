@@ -3,146 +3,173 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Gemini API ログ記録テスト（パターンB）</title>
-  <style>
-    :root {
-      color-scheme: light;
-      --bg: #f6f7f9;
-      --card: #ffffff;
-      --text: #1f2937;
-      --muted: #6b7280;
-      --border: #d1d5db;
-      --accent: #2563eb;
-      --accent-hover: #1d4ed8;
-      --ok: #047857;
-      --ng: #b91c1c;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 24px 16px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
-    }
-    .container {
-      max-width: 760px;
-      margin: 0 auto;
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 20px;
-      margin-bottom: 16px;
-    }
-    h1 {
-      margin: 0 0 8px;
-      font-size: 1.25rem;
-    }
-    p.desc {
-      margin: 0;
-      color: var(--muted);
-      font-size: 0.9rem;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-      gap: 12px;
-      margin-bottom: 12px;
-    }
-    label {
-      display: block;
-      font-size: 0.85rem;
-      font-weight: 600;
-      margin-bottom: 4px;
-    }
-    input, select, textarea {
-      width: 100%;
-      padding: 10px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-size: 0.95rem;
-      font-family: inherit;
-    }
-    textarea {
-      min-height: 110px;
-      resize: vertical;
-    }
-    button {
-      margin-top: 12px;
-      padding: 10px 18px;
-      background: var(--accent);
-      color: #fff;
-      border: none;
-      border-radius: 8px;
-      font-size: 0.95rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover { background: var(--accent-hover); }
-    button:disabled { opacity: 0.6; cursor: not-allowed; }
-    .status {
-      margin-top: 12px;
-      font-size: 0.9rem;
-      font-weight: 600;
-    }
-    .status.ok { color: var(--ok); }
-    .status.ng { color: var(--ng); }
-    pre {
-      margin: 12px 0 0;
-      padding: 12px;
-      background: #f3f4f6;
-      border-radius: 8px;
-      overflow-x: auto;
-      white-space: pre-wrap;
-      word-break: break-word;
-      font-size: 0.9rem;
-    }
-    .meta {
-      margin-top: 8px;
-      font-size: 0.85rem;
-      color: var(--muted);
-    }
-  </style>
+  <meta name="robots" content="noindex" />
+  <title>Gemini 検針票｜サイト別の利用料</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2314524a'/><path d='M8 23v-6M14 23V9M20 23v-9M26 23V12' stroke='white' stroke-width='3.4' stroke-linecap='round'/></svg>" />
+  <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <div class="container">
-    <div class="card">
-      <h1>Gemini API 呼び出し・ログ記録テスト</h1>
-      <p class="desc">GitHub Pages → GAS Webアプリ（<code>doPost</code>）経由で Gemini API を呼び出し、スプレッドシートへ自動記録します。</p>
+  <header class="top">
+    <div class="wrap top-in">
+      <h1>Gemini 検針票</h1>
+      <nav role="tablist" aria-label="画面の切り替え">
+        <button role="tab" id="tab-dash" aria-controls="p-dash" aria-selected="true">利用料</button>
+        <button role="tab" id="tab-add" aria-controls="p-add" aria-selected="false" tabindex="-1">サイトを追加</button>
+        <button role="tab" id="tab-test" aria-controls="p-test" aria-selected="false" tabindex="-1">送信テスト</button>
+      </nav>
     </div>
+  </header>
 
-    <div class="card">
-      <div class="grid">
-        <div>
-          <label for="appName">アプリ名（appName）</label>
-          <input id="appName" type="text" placeholder="nokori-mono2" />
+  <main class="wrap">
+    <!-- 利用料 -->
+    <section id="p-dash" role="tabpanel" aria-labelledby="tab-dash">
+      <form id="login" class="card login" hidden>
+        <h2>暗証番号を入力してください</h2>
+        <p class="muted">GAS のスクリプト プロパティ <code>VIEW_PIN</code> に設定した番号です。</p>
+        <div class="login-row">
+          <input id="pin" type="password" autocomplete="off" aria-label="暗証番号" />
+          <button class="primary" id="loginBtn" type="submit">利用料を見る</button>
         </div>
-        <div>
-          <label for="projectHint">プロジェクト目安（projectHint）</label>
-          <input id="projectHint" type="text" placeholder="nokori-mono" />
+        <label class="check"><input id="remember" type="checkbox" /> この端末で次回から入力を省く</label>
+        <p id="loginMsg" class="msg ng" role="alert"></p>
+        <button type="button" class="link" id="demoBtn">設定前に、サンプルデータで画面を見る</button>
+      </form>
+
+      <div id="dash" hidden>
+        <p id="demoNote" class="notice" hidden>サンプルデータを表示しています。実際の利用料ではありません。<button type="button" class="link" id="demoEnd">終了する</button></p>
+        <p id="dashMsg" class="msg ng" role="alert"></p>
+
+        <div class="filters">
+          <label>期間
+            <select id="fRange">
+              <option value="7">直近7日</option>
+              <option value="30" selected>直近30日</option>
+              <option value="90">直近90日</option>
+              <option value="month">今月</option>
+              <option value="last">先月</option>
+              <option value="year">今年</option>
+              <option value="all">全期間</option>
+            </select>
+          </label>
+          <label>まとめ方
+            <select id="fUnit">
+              <option value="auto">自動</option>
+              <option value="day">日ごと</option>
+              <option value="week">週ごと</option>
+              <option value="month">月ごと</option>
+            </select>
+          </label>
+          <label>サイト <select id="fSite"></select></label>
+          <label>表示
+            <select id="fMetric">
+              <option value="jpy">利用料（円）</option>
+              <option value="usd">利用料（ドル）</option>
+              <option value="tokens">トークン数</option>
+              <option value="calls">呼び出し回数</option>
+            </select>
+          </label>
+          <button type="button" class="ghost" id="reload">更新</button>
         </div>
-        <div>
-          <label for="model">モデル名（model）</label>
-          <select id="model">
-            <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-            <option value="gemini-3.6-flash">gemini-3.6-flash</option>
-          </select>
+
+        <div class="slip">
+          <div class="slip-main">
+            <div class="slip-label"><span id="heroLabel"></span><span class="tag">推定</span></div>
+            <div class="hero" id="heroValue"></div>
+            <div class="muted" id="heroSub"></div>
+          </div>
+          <dl class="slip-side" id="tiles"></dl>
         </div>
+
+        <p id="unpriced" class="notice" hidden></p>
+
+        <section class="card">
+          <div class="card-head"><h2 id="trendTitle"></h2><div class="legend" id="legend"></div></div>
+          <div id="trend" class="chart"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><h2>サイトごとの推移</h2><span class="muted">小さなグラフの高さは、サイトごとの最大値に合わせています</span></div>
+          <div class="scroll"><table class="sites" id="sites"></table></div>
+        </section>
+
+        <div class="two">
+          <section class="card">
+            <h2>モデル別の内訳</h2>
+            <div id="models"></div>
+          </section>
+          <section class="card">
+            <h2>最近のエラー</h2>
+            <div id="errors"></div>
+          </section>
+        </div>
+
+        <section class="card">
+          <details>
+            <summary>数字を表で見る</summary>
+            <button type="button" class="ghost" id="csv">CSVで保存</button>
+            <div class="scroll tall"><table id="dataTable"></table></div>
+          </details>
+          <details>
+            <summary>計算に使っている単価</summary>
+            <p class="muted">単位はドル／100万トークン。直すときは <a id="sheetLink" target="_blank" rel="noopener">スプレッドシート</a>の「gemini_prices」を編集します。</p>
+            <div class="scroll tall"><table id="priceTable"></table></div>
+          </details>
+        </section>
+
+        <p class="foot" id="foot"></p>
+        <button type="button" class="link" id="logout">暗証番号を消してログアウト</button>
       </div>
+    </section>
 
-      <label for="prompt">プロンプト</label>
-      <textarea id="prompt">冷蔵庫の余り物（キャベツ、卵、豚こま）で10分で作れる1品を提案してください。</textarea>
+    <!-- サイトを追加 -->
+    <section id="p-add" role="tabpanel" aria-labelledby="tab-add" hidden>
+      <div class="card">
+        <h2>サイトの利用料を集計に加える</h2>
+        <p>Gemini を使っているサイトの GAS に、記録用のコードを1ファイル追加します。サイトごとに1回だけの作業です。</p>
+        <label class="field" for="siteName">サイト名（GitHub のリポジトリ名）</label>
+        <input id="siteName" type="text" placeholder="例: nokori-mono2" autocapitalize="off" autocomplete="off" />
+        <label class="field" for="sheetId">スプレッドシートID（「利用料」を開くと自動で入ります）</label>
+        <input id="sheetId" type="text" autocomplete="off" />
+        <button type="button" class="primary" id="copyCode">このサイト用のコードをコピー</button>
+        <p id="copyMsg" class="msg" role="status"></p>
+        <textarea id="codeOut" readonly hidden aria-label="追加するコード"></textarea>
+        <ol class="steps">
+          <li>そのサイトの Apps Script を開き、「ファイル ＋」→「スクリプト」で新しいファイルを作って貼り付け、保存します。</li>
+          <li>元からあるコード（<code>Code.gs</code> など）を開き、Ctrl+H で <code>UrlFetchApp.fetch(</code> を <code>geminiFetch_(</code> にすべて置換します。貼り付けたファイルは置換しません。</li>
+          <li>関数 <code>geminiLogTest</code> を1回実行し、権限を承認します。</li>
+          <li>「デプロイを管理」→ 鉛筆 → 「新バージョン」→「デプロイ」で反映します。</li>
+        </ol>
+        <p class="muted">Gemini 以外への通信はそのまま通り、記録に失敗してもサイトは止まりません。コード内に <code>UrlFetchApp.fetchAll(</code> があれば <code>geminiFetchAll_(</code> に置換してください。</p>
+      </div>
+    </section>
 
-      <button id="sendBtn" type="button">送信してログ記録</button>
-      <div id="status" class="status"></div>
-      <div id="meta" class="meta"></div>
-      <pre id="output">ここに結果が表示されます。</pre>
-    </div>
-  </div>
+    <!-- 送信テスト -->
+    <section id="p-test" role="tabpanel" aria-labelledby="tab-test" hidden>
+      <div class="card">
+        <h2>Gemini を呼び出して記録を確認する</h2>
+        <p class="muted">実際に Gemini API を1回呼び出し、スプレッドシートに記録します。</p>
+        <div class="grid">
+          <div><label class="field" for="appName">サイト名（appName）</label><input id="appName" type="text" /></div>
+          <div><label class="field" for="projectHint">プロジェクト目安（projectHint）</label><input id="projectHint" type="text" /></div>
+          <div><label class="field" for="model">モデル名（model）</label>
+            <select id="model">
+              <option>gemini-3.8-flash</option>
+              <option>gemini-3.6-flash</option>
+              <option>gemini-3.5-flash-lite</option>
+              <option>gemini-helium</option>
+            </select></div>
+        </div>
+        <label class="field" for="prompt">プロンプト</label>
+        <textarea id="prompt">冷蔵庫の余り物（キャベツ、卵、豚こま）で10分で作れる1品を提案してください。</textarea>
+        <button id="sendBtn" class="primary" type="button">送信して記録する</button>
+        <p id="status" class="msg" role="status"></p>
+        <div id="meta" class="muted"></div>
+        <pre id="output">ここに結果が表示されます。</pre>
+      </div>
+    </section>
+  </main>
 
+  <div id="tip" class="tip" hidden></div>
   <script src="./config.js"></script>
   <script src="./app.js"></script>
 </body>

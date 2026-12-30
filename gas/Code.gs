@@ -1,17 +1,81 @@
 /**
- * GitHub Pages（Webアプリ）から POST されたリクエストを受け取り、
- * Gemini API を呼び出して利用ログをスプレッドシートへ自動記録します。
+ * Gemini 利用ログ：記録＋集計（ダッシュボード用）
  *
- * 事前設定（スクリプト プロパティ）:
- * - GEMINI_API_KEY     : Gemini API キー（例: nokori-mono のキー）
- * - LOG_SPREADSHEET_ID : 記録先スプレッドシートID（省略時は紐づきシートを使用）
- * - LOG_SHEET_NAME     : シート名（省略時は "gemini_usage_log"）
+ * スクリプト プロパティ:
+ * - GEMINI_API_KEY     : Gemini API キー（「送信テスト」画面で使用）
+ * - LOG_SPREADSHEET_ID : 記録先スプレッドシートID（紐づきGASなら省略可）
+ * - LOG_SHEET_NAME     : 記録シート名（省略時 "gemini_usage_log"）
+ * - VIEW_PIN           : ★必須。ダッシュボードを見るための暗証番号（6文字以上がおすすめ）
+ * - USD_JPY            : 円換算レート（省略時 162.5）
+ * - PROXY_REQUIRE_PIN  : "true" にすると、doPost 経由の Gemini 呼び出しにも暗証番号が必要になる
+ *
+ * 初回と更新時は setup() を1回実行してください。
  */
+
+const LOG_HEADERS = [
+  '日時(JST)', 'アプリ名', 'プロジェクト目安', 'モデル名', 'HTTPステータス', '成否',
+  '入力トークン', '出力トークン', '合計トークン', '処理時間(ms)', 'APIキー末尾', 'エラー内容',
+  // ここから追加列（既存の12列はそのまま）
+  '思考トークン', 'キャッシュ入力', '音声入力', '画像出力', '実モデル', '記録元',
+];
+
+const PRICE_SHEET_NAME = 'gemini_prices';
+const PRICE_HEADERS = ['モデル名', '適用開始日', '入力', '音声入力', 'キャッシュ入力', '出力(思考含む)', '画像出力', 'メモ'];
+
+/**
+ * 単価の初期値（USD / 100万トークン、有料枠 Standard、2026-12-31 に公式料金ページで確認）
+ * setup() でシート「gemini_prices」に書き込まれます。以後はシート側を直せば反映されます。
+ * 空欄の音声入力・画像出力は、通常の入力・出力と同じ単価で計算します。
+ */
+const DEFAULT_PRICES = [
+  ['gemini-helium', '2026-01-01', 1.5, '', 0.075, 7.5, '', ''],
+  ['gemini-4-hydrogen', '2026-01-01', 1.5, '', 0.075, 7.5, '', ''],
+  ['gemini-4-neon', '2026-01-01', 3, '', 0.15, 15, '', ''],
+  ['gemini-4-carbon', '2026-01-01', 4, '', 0.2, 20, '', ''],
+  ['gemini-3.8-flash', '2026-01-01', 0.75, '', 0.075, 3.75, '', '2026年末までの価格'],
+  ['gemini-3.8-flash', '2027-01-01', 1.5, '', 0.15, 7.5, '', '2027年1月1日から'],
+  ['gemini-3.7-flash', '2026-01-01', 0.75, '', 0.075, 3.75, '', '3.8 Flash に自動転送'],
+  ['gemini-3.7-flash', '2027-01-01', 1.5, '', 0.15, 7.5, '', '3.8 Flash に自動転送'],
+  ['gemini-3.6-flash', '2026-01-01', 0.75, '', 0.075, 3.75, '', '2026年末までの価格'],
+  ['gemini-3.6-flash', '2027-01-01', 1.5, '', 0.15, 7.5, '', '2027年1月1日から'],
+  ['gemini-3.5-flash', '2026-01-01', 0.75, '', 0.075, 3.75, '', '3.6 Flash に自動転送'],
+  ['gemini-3.5-flash', '2027-01-01', 1.5, '', 0.15, 7.5, '', '3.6 Flash に自動転送'],
+  ['gemini-3.5-flash-lite', '2026-01-01', 0.3, '', 0.03, 2.5, '', ''],
+  ['gemini-3.1-flash-lite', '2026-01-01', 0.25, 0.5, 0.025, 1.5, '', ''],
+  ['gemini-3.1-pro-preview', '2026-01-01', 2, '', 0.2, 12, '', '20万トークン超の割増は未対応'],
+  ['gemini-3-flash-preview', '2026-01-01', 0.5, 1, 0.05, 3, '', ''],
+  ['gemini-2.5-pro', '2026-12-01', 0.75, '', 0.075, 3.75, '', '3.8 Flash に自動転送'],
+  ['gemini-2.5-pro', '2027-01-01', 1.5, '', 0.15, 7.5, '', '3.8 Flash に自動転送'],
+  ['gemini-2.5-flash', '2026-12-01', 0.3, '', 0.03, 2.5, '', '3.5 Flash-Lite に自動転送'],
+  ['gemini-2.5-flash-lite', '2026-01-01', 0.1, 0.3, 0.01, 0.4, '', ''],
+  ['gemini-3.8-flash-tts', '2026-01-01', 0.5, '', '', 9, '', '読み上げ'],
+  ['gemini-3.8-flash-tts', '2027-01-01', 1, '', '', 18, '', '読み上げ'],
+  ['gemini-3.8-flash-lite-tts', '2026-01-01', 0.5, '', '', 6, '', '読み上げ'],
+  ['gemini-3.8-flash-lite-tts', '2027-01-01', 1, '', '', 12, '', '読み上げ'],
+  ['gemini-3.1-flash-tts-preview', '2026-01-01', 1, '', '', 20, '', '読み上げ'],
+  ['gemini-2.5-flash-preview-tts', '2026-01-01', 0.5, '', '', 10, '', '読み上げ'],
+  ['gemini-2.5-pro-preview-tts', '2026-01-01', 1, '', '', 20, '', '読み上げ'],
+  ['gemini-nano-banana-3', '2026-01-01', 1.5, '', '', 7.5, 30, '画像生成'],
+  ['gemini-nano-banana-2.1', '2026-01-01', 1.5, '', '', 7.5, 30, '画像生成'],
+  ['gemini-3.1-flash-image', '2026-01-01', 0.5, '', '', 3, 60, '画像生成'],
+  ['gemini-3.1-flash-lite-image', '2026-01-01', 0.25, '', '', 1.5, 30, '画像生成'],
+  ['gemini-3-pro-image', '2026-01-01', 2, '', '', 12, 120, '画像生成'],
+];
 
 function doPost(e) {
   try {
     const raw = (e && e.postData && e.postData.contents) || '{}';
     const body = JSON.parse(raw);
+
+    // ダッシュボード用の集計を返す（暗証番号が必要）
+    if (body.action === 'getUsage') {
+      checkPin_(body.pin);
+      return json_(getUsage_());
+    }
+
+    if (PropertiesService.getScriptProperties().getProperty('PROXY_REQUIRE_PIN') === 'true') {
+      checkPin_(body.pin);
+    }
 
     const res = callGeminiWithLog({
       appName: body.appName || 'unknown-web',
@@ -20,18 +84,38 @@ function doPost(e) {
       payload: body.payload,
     });
 
-    return ContentService
-      .createTextOutput(JSON.stringify(res))
-      .setMimeType(ContentService.MimeType.JSON);
+    return json_(res);
   } catch (err) {
-    return ContentService
-      .createTextOutput(JSON.stringify({
-        error: {
-          message: String(err && err.message ? err.message : err),
-        },
-      }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return json_({
+      error: {
+        message: String(err && err.message ? err.message : err),
+      },
+    });
   }
+}
+
+function json_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+/** 暗証番号の確認。10回続けて間違えると10分間ロックします。 */
+function checkPin_(pin) {
+  const expected = String(PropertiesService.getScriptProperties().getProperty('VIEW_PIN') || '').trim();
+  if (!expected) {
+    throw new Error('GAS のスクリプト プロパティ VIEW_PIN（暗証番号）が未設定です。');
+  }
+  const cache = CacheService.getScriptCache();
+  const failed = Number(cache.get('pin_failed') || 0);
+  if (failed >= 10) {
+    throw new Error('暗証番号の間違いが続いたためロック中です。10分ほど待ってからお試しください。');
+  }
+  if (String(pin || '').trim() !== expected) {
+    cache.put('pin_failed', String(failed + 1), 600);
+    throw new Error('暗証番号が違います。');
+  }
+  if (failed) cache.remove('pin_failed');
 }
 
 function callGeminiWithLog(options) {
@@ -81,6 +165,11 @@ function callGeminiWithLog(options) {
   const promptTokens = usage.promptTokenCount || 0;
   const candidatesTokens = usage.candidatesTokenCount || 0;
   const totalTokens = usage.totalTokenCount || (promptTokens + candidatesTokens);
+  const modalityTokens = function (details, modality) {
+    return (details || []).reduce(function (sum, d) {
+      return sum + (d.modality === modality ? (d.tokenCount || 0) : 0);
+    }, 0);
+  };
 
   appendGeminiLogRow_({
     timestampJst: Utilities.formatDate(startedAt, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss'),
@@ -95,6 +184,12 @@ function callGeminiWithLog(options) {
     elapsedMs: elapsedMs,
     apiKeyMasked: maskApiKey_(apiKey),
     errorMessage: errorMessage,
+    thoughtsTokens: usage.thoughtsTokenCount || 0,
+    cachedTokens: usage.cachedContentTokenCount || 0,
+    audioInTokens: modalityTokens(usage.promptTokensDetails, 'AUDIO'),
+    imageOutTokens: modalityTokens(usage.candidatesTokensDetails, 'IMAGE'),
+    servedModel: (parsed && parsed.modelVersion) || '',
+    source: 'logger',
   });
 
   if (errorMessage) {
@@ -104,44 +199,69 @@ function callGeminiWithLog(options) {
   return parsed;
 }
 
-function appendGeminiLogRow_(rowObj) {
-  const props = PropertiesService.getScriptProperties();
-  const spreadsheetId = props.getProperty('LOG_SPREADSHEET_ID');
-  const sheetName = props.getProperty('LOG_SHEET_NAME') || 'gemini_usage_log';
+function getLogSpreadsheet_() {
+  const id = PropertiesService.getScriptProperties().getProperty('LOG_SPREADSHEET_ID');
+  return id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+}
 
-  const ss = spreadsheetId
-    ? SpreadsheetApp.openById(spreadsheetId)
-    : SpreadsheetApp.getActiveSpreadsheet();
+/** 記録シートを用意し、足りない見出し列だけを右側に追加します（既存データは変更しません）。 */
+function ensureLogSheet_(ss) {
+  const sheetName = PropertiesService.getScriptProperties().getProperty('LOG_SHEET_NAME') || 'gemini_usage_log';
+  let sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    sheet = ss.insertSheet(sheetName);
+    sheet.setFrozenRows(1);
+  }
+  const have = sheet.getLastColumn();
+  if (have < LOG_HEADERS.length) {
+    if (sheet.getMaxColumns() < LOG_HEADERS.length) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), LOG_HEADERS.length - sheet.getMaxColumns());
+    }
+    sheet.getRange(1, have + 1, 1, LOG_HEADERS.length - have).setValues([LOG_HEADERS.slice(have)]);
+  }
+  return sheet;
+}
+
+function ensurePriceSheet_(ss) {
+  let sheet = ss.getSheetByName(PRICE_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(PRICE_SHEET_NAME);
+    const rows = [PRICE_HEADERS].concat(DEFAULT_PRICES);
+    sheet.getRange(1, 1, rows.length, PRICE_HEADERS.length).setValues(rows);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+/** 初回・更新時に1回実行：シートの準備と設定の確認 */
+function setup() {
+  const ss = getLogSpreadsheet_();
+  if (!ss) throw new Error('LOG_SPREADSHEET_ID を設定してください。');
+  ensureLogSheet_(ss);
+  ensurePriceSheet_(ss);
+  const pin = PropertiesService.getScriptProperties().getProperty('VIEW_PIN');
+  Logger.log('準備できました: ' + ss.getUrl());
+  Logger.log(pin ? 'VIEW_PIN: 設定済み' : '⚠ スクリプト プロパティ VIEW_PIN（暗証番号）を設定してください');
+}
+
+/** 「=」などで始まる文字列が数式として実行されるのを防ぎます。 */
+function safeCell_(v) {
+  const s = String(v === null || v === undefined ? '' : v).slice(0, 500);
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
+function appendGeminiLogRow_(rowObj) {
+  const ss = getLogSpreadsheet_();
   if (!ss) return;
 
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    let sheet = ss.getSheetByName(sheetName);
-    if (!sheet) {
-      sheet = ss.insertSheet(sheetName);
-      sheet.appendRow([
-        '日時(JST)',
-        'アプリ名',
-        'プロジェクト目安',
-        'モデル名',
-        'HTTPステータス',
-        '成否',
-        '入力トークン',
-        '出力トークン',
-        '合計トークン',
-        '処理時間(ms)',
-        'APIキー末尾',
-        'エラー内容',
-      ]);
-      sheet.setFrozenRows(1);
-    }
-
-    sheet.appendRow([
+    ensureLogSheet_(ss).appendRow([
       rowObj.timestampJst,
-      rowObj.appName,
-      rowObj.projectHint,
-      rowObj.model,
+      safeCell_(rowObj.appName),
+      safeCell_(rowObj.projectHint),
+      safeCell_(rowObj.model),
       rowObj.statusCode,
       rowObj.ok ? 'OK' : 'NG',
       rowObj.promptTokens,
@@ -149,11 +269,126 @@ function appendGeminiLogRow_(rowObj) {
       rowObj.totalTokens,
       rowObj.elapsedMs,
       rowObj.apiKeyMasked,
-      rowObj.errorMessage,
+      safeCell_(rowObj.errorMessage),
+      rowObj.thoughtsTokens,
+      rowObj.cachedTokens,
+      rowObj.audioInTokens,
+      rowObj.imageOutTokens,
+      safeCell_(rowObj.servedModel),
+      rowObj.source,
     ]);
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ========== 集計 ========== */
+
+function readPrices_(ss) {
+  const tz = ss.getSpreadsheetTimeZone();
+  const values = ensurePriceSheet_(ss).getDataRange().getValues().slice(1);
+  const numOr = function (v, fallback) { return v === '' || v === null || isNaN(Number(v)) ? fallback : Number(v); };
+  return values.filter(function (r) { return r[0]; }).map(function (r) {
+    const input = numOr(r[2], 0);
+    const output = numOr(r[5], 0);
+    return {
+      model: String(r[0]).trim(),
+      from: r[1] instanceof Date ? Utilities.formatDate(r[1], tz, 'yyyy-MM-dd') : String(r[1]).trim().replace(/\//g, '-'),
+      input: input,
+      audioIn: numOr(r[3], input),
+      cached: numOr(r[4], input),
+      output: output,
+      imageOut: numOr(r[6], output),
+      note: String(r[7] || ''),
+    };
+  });
+}
+
+/** 指定日のモデル単価を探します。見つからなければ null（画面で「単価未登録」と表示）。 */
+function findPrice_(prices, model, date) {
+  const name = String(model || '').replace(/^models\//, '');
+  const short = name.replace(/-(latest|\d{3}|\d{2}-\d{4}|\d{2}-\d{2})$/, '');
+  const names = short === name ? [name] : [name, short];
+  for (let i = 0; i < names.length; i++) {
+    let best = null;
+    prices.forEach(function (p) {
+      if (p.model === names[i] && p.from <= date && (!best || p.from > best.from)) best = p;
+    });
+    if (best) return best;
+  }
+  return null;
+}
+
+/** 記録シート全体を「日 × サイト × モデル」にまとめて返します。 */
+function getUsage_() {
+  const ss = getLogSpreadsheet_();
+  if (!ss) throw new Error('LOG_SPREADSHEET_ID を設定してください。');
+  const tz = ss.getSpreadsheetTimeZone();
+  const prices = readPrices_(ss);
+  const values = ensureLogSheet_(ss).getDataRange().getValues().slice(1);
+  const n = function (v) { return Number(v) || 0; };
+  const groups = {};
+  const errors = [];
+  const priceCache = {};
+
+  values.forEach(function (r) {
+    if (!r[0]) return;
+    const time = r[0] instanceof Date
+      ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd HH:mm')
+      : String(r[0]).replace(/\//g, '-').slice(0, 16);
+    const date = time.slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+
+    const site = String(r[1] || '（名前なし）').trim();
+    const model = String(r[3] || '（不明）').trim();
+    const ok = r[5] === 'OK';
+    const prompt = n(r[6]);
+    const candidates = n(r[7]);
+    const total = n(r[8]);
+    // 以前の記録には思考トークンの列がないので、合計との差から求めます
+    const thoughts = r[12] === '' || r[12] === undefined ? Math.max(0, total - prompt - candidates) : n(r[12]);
+    // 合計のうち入力・出力・思考のどれでもない分は、検索などツールが読み込んだ入力
+    const toolInput = Math.max(0, total - prompt - candidates - thoughts);
+    const cached = Math.min(n(r[13]), prompt);
+    const audioIn = Math.min(n(r[14]), prompt - cached);
+    const imageOut = Math.min(n(r[15]), candidates);
+    const plainIn = prompt - cached - audioIn + toolInput;
+    const textOut = candidates - imageOut + thoughts;
+
+    const pk = date + '|' + r[16] + '|' + model;
+    if (!(pk in priceCache)) {
+      priceCache[pk] = findPrice_(prices, r[16], date) || findPrice_(prices, model, date);
+    }
+    const p = priceCache[pk];
+    const usd = p
+      ? (plainIn * p.input + audioIn * p.audioIn + cached * p.cached + textOut * p.output + imageOut * p.imageOut) / 1e6
+      : 0;
+
+    const key = JSON.stringify([date, site, model]);
+    const g = groups[key] || (groups[key] = {
+      date: date, site: site, model: model, calls: 0, errors: 0, input: 0, output: 0, usd: 0, unpriced: 0,
+    });
+    g.calls += 1;
+    if (!ok) g.errors += 1;
+    g.input += prompt + toolInput;
+    g.output += candidates + thoughts;
+    g.usd += usd;
+    if (!p && total > 0) g.unpriced += 1;
+
+    if (!ok) errors.push({ time: time, site: site, model: model, status: r[4], message: String(r[11] || '').slice(0, 200) });
+  });
+
+  return {
+    ok: true,
+    generatedAt: Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm'),
+    usdJpy: Number(PropertiesService.getScriptProperties().getProperty('USD_JPY')) || 162.5,
+    rows: Object.keys(groups).map(function (k) { return groups[k]; }),
+    recentErrors: errors.slice(-20).reverse(),
+    prices: prices,
+    spreadsheetId: ss.getId(),
+    spreadsheetUrl: ss.getUrl(),
+    logSheetName: ensureLogSheet_(ss).getName(),
+  };
 }
 
 function maskApiKey_(key) {

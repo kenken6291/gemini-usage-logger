@@ -1,38 +1,49 @@
-# gemini-usage-logger
+# gemini-usage-logger（Gemini 検針票）
 
-GitHub Pages（フロントエンド）から GAS Webアプリ（`doPost`）経由で Gemini API を呼び出し、**日時・アプリ名・プロジェクト目安・モデル名・入出力トークン・HTTPステータス・APIキー末尾4桁・エラー内容** を Google スプレッドシートに自動記録するテンプレート一式です。
-
-## フォルダ構成
+GitHub Pages で公開している各サイトの Gemini 利用量を1つの Google スプレッドシートに集め、サイトごとの推定利用料をグラフで見るサイトです。
 
 ```text
-gemini-usage-logger/
-├── index.html          # 動作確認・テスト送信用のWeb画面（GitHub Pages用）
-├── config.js           # GAS WebアプリURL・アプリ名・デフォルトモデル設定
-├── app.js              # フロントエンド送信ロジック
-├── README.md           # セットアップ手順
-└── gas/
-    └── Code.gs         # GAS本体（doPost + callGeminiWithLog + スプレッドシート記録）
+各サイトの GAS（GeminiUsageReporter.gs を追加）─┐
+送信テスト画面 → gas/Code.gs ──────────────┴→ スプレッドシート → gas/Code.gs が集計 → 利用料の画面
 ```
 
-## セットアップ手順
+## ファイル
 
-### 1. GAS 側の準備
-1. 記録用の Google スプレッドシートを新規作成し、URL の `/d/` と `/edit` の間にある **スプレッドシートID** を控えます。
-2. スプレッドシートの「拡張機能」→「Apps Script」を開き、`gas/Code.gs` の内容を貼り付けて保存します。
-3. GAS エディタ左メニュー「プロジェクトの設定（歯車アイコン）」→「スクリプト プロパティ」に以下を設定します。
-   - `GEMINI_API_KEY`: ご自身の Gemini API キー（例: `nokori-mono` のキー）
-   - `LOG_SPREADSHEET_ID`: 手順1で控えたスプレッドシートID（紐づきGASなら省略可）
-   - `LOG_SHEET_NAME`: `gemini_usage_log`（省略時は自動でこの名前になります）
-4. エディタ上部の関数プルダウンから `test_callGeminiWithLog` を選び「実行」して、権限承認とスプレッドシートへの記録を確認します。
-5. 右上の「デプロイ」→「新しいデプロイ」→ 種類の選択で **「ウェブアプリ」** を選び、以下でデプロイします。
-   - 次のユーザーとして実行: **自分**
-   - アクセスできるユーザー: **全員**
-6. 発行された WebアプリURL（`https://script.google.com/macros/s/.../exec`）をコピーします。
+| ファイル | 役割 |
+| --- | --- |
+| `index.html` `style.css` `app.js` | 画面（利用料・サイトを追加・送信テスト） |
+| `config.js` | GAS の URL などの設定 |
+| `gas/Code.gs` | このサイトの GAS 本体（記録と集計） |
+| `gas/GeminiUsageReporter.gs` | 各サイトの GAS に追加する記録部品のひな形。GitHub に置いたままにする |
 
-### 2. GitHub Pages 側の準備
-1. `config.js` の `GAS_WEB_APP_URL` には、すでに発行済みの WebアプリURL が設定されています。
-2. `APP_NAME`（例: `nokori-mono2`）、`PROJECT_HINT`（例: `nokori-mono`）、`DEFAULT_MODEL`（例: `gemini-3.8-flash`）を用途に合わせて調整します。
-3. このフォルダ内のファイル一式を GitHub リポジトリ（例: `kenken6291/gemini-usage-logger`）にアップロードし、Settings → Pages で公開します。
+## 更新手順（すでに旧版を動かしている場合）
 
-## CORS（ブラウザ通信）について
-GAS の `doPost(e)` は `Content-Type: application/json` での POST 時にプリフライト（OPTIONS）で弾かれることがあるため、`app.js` では `Content-Type: text/plain;charset=utf-8` で JSON 文字列を送信し、GAS 側で `JSON.parse(e.postData.contents)` する構成にしています。
+1. GitHub に、このフォルダのファイルをすべて上書きアップロードする。
+2. 記録用の Apps Script を開き、`Code.gs` の中身を `gas/Code.gs` で全部置き換えて保存する。
+3. 「プロジェクトの設定」→「スクリプト プロパティ」に `VIEW_PIN`（自分で決めた暗証番号）を追加する。
+4. 関数 `setup` を1回実行する。記録シートに新しい列が、別シートに単価表 `gemini_prices` ができる。既存の記録は消えない。
+5. 「デプロイを管理」→ 鉛筆 → 「新バージョン」→「デプロイ」。URL は変わらない。
+6. サイトを開き、暗証番号を入れる。
+7. 「サイトを追加」画面の手順で、集計したいサイトを1つずつ加える。
+
+新しく作る場合は、先にスプレッドシートの「拡張機能」→「Apps Script」で GAS を作り、`GEMINI_API_KEY` も設定します。ウェブアプリは「次のユーザーとして実行: 自分」「アクセスできるユーザー: 全員」でデプロイし、URL を `config.js` に入れます。
+
+## スクリプト プロパティ
+
+| 名前 | 必須 | 内容 |
+| --- | --- | --- |
+| `VIEW_PIN` | ○ | 利用料を見るための暗証番号 |
+| `GEMINI_API_KEY` | 送信テストを使う場合 | Gemini API キー |
+| `LOG_SPREADSHEET_ID` | | 記録先。紐づきの GAS なら省略可 |
+| `LOG_SHEET_NAME` | | 省略時 `gemini_usage_log` |
+| `USD_JPY` | | 円換算レート。省略時 162.5 |
+| `PROXY_REQUIRE_PIN` | おすすめ | `true` にすると、この GAS 経由の Gemini 呼び出しに暗証番号が必要になる。未設定だと、公開されている URL を知った人が自分のキーで Gemini を呼び出せる。ほかのサイトがこの URL を直接使っている場合は、そのサイトが止まるので注意 |
+
+## 金額の計算
+
+- 記録したトークン数 × 単価表（有料枠の標準単価）による推定です。思考トークンは出力として計算します。
+- 単価は `gemini_prices` シートで直せます。値上げは、適用開始日を変えた行を追加します。
+- 単価のないモデルは0円になり、画面に注意が出ます。
+- 無料枠、消費税、検索連携、キャッシュ保存料、バッチ割引、20万トークン超の割増は反映しません。
+- 記録の対象は `generateContent` と `streamGenerateContent` です。Live API、動画生成、ブラウザから直接 Gemini を呼ぶサイトは対象外です。
+- 記録部品を入れる前の利用分は、さかのぼって集計できません。

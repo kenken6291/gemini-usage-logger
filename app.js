@@ -1,93 +1,580 @@
 (function () {
+  "use strict";
   const cfg = window.APP_CONFIG || {};
-  const appNameEl = document.getElementById("appName");
-  const projectHintEl = document.getElementById("projectHint");
-  const modelEl = document.getElementById("model");
-  const promptEl = document.getElementById("prompt");
-  const sendBtn = document.getElementById("sendBtn");
-  const statusEl = document.getElementById("status");
-  const metaEl = document.getElementById("meta");
-  const outputEl = document.getElementById("output");
+  const $ = (id) => document.getElementById(id);
+  const OTHER = "その他";
+  const MAX_SERIES = 7;
+  const PIN_KEY = "gemini-usage-pin";
 
-  appNameEl.value = cfg.APP_NAME || "nokori-mono2";
-  projectHintEl.value = cfg.PROJECT_HINT || "nokori-mono";
-  if (cfg.DEFAULT_MODEL) {
-    modelEl.value = cfg.DEFAULT_MODEL;
+  /* ---------- 共通 ---------- */
+
+  // ブラウザの保存領域が使えない環境でも止まらないようにする
+  const store = {
+    get() { try { return localStorage.getItem(PIN_KEY) || sessionStorage.getItem(PIN_KEY) || ""; } catch (e) { return ""; } },
+    set(pin, keep) { try { this.clear(); (keep ? localStorage : sessionStorage).setItem(PIN_KEY, pin); } catch (e) { /* noop */ } },
+    clear() { try { localStorage.removeItem(PIN_KEY); sessionStorage.removeItem(PIN_KEY); } catch (e) { /* noop */ } },
+  };
+
+  function el(tag, props, ...children) {
+    const n = document.createElement(tag);
+    Object.entries(props || {}).forEach(([k, v]) => {
+      if (k === "class") n.className = v;
+      else if (k === "style") n.style.cssText = v;
+      else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v);
+    });
+    n.append(...children.filter((c) => c !== null && c !== undefined));
+    return n;
+  }
+  function svg(tag, attrs, ...children) {
+    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => n.setAttribute(k, v));
+    n.append(...children);
+    return n;
   }
 
-  sendBtn.addEventListener("click", async () => {
+  async function callGas(body) {
     const url = (cfg.GAS_WEB_APP_URL || "").trim();
-    if (!url || url.includes("YOUR_DEPLOYMENT_ID")) {
-      statusEl.className = "status ng";
-      statusEl.textContent = "config.js の GAS_WEB_APP_URL を設定してください。";
-      return;
-    }
-
-    const prompt = promptEl.value.trim();
-    if (!prompt) {
-      statusEl.className = "status ng";
-      statusEl.textContent = "プロンプトを入力してください。";
-      return;
-    }
-
-    const requestBody = {
-      appName: appNameEl.value.trim() || "unknown-web",
-      projectHint: projectHintEl.value.trim() || "nokori-mono",
-      model: modelEl.value,
-      payload: {
-        contents: [{ parts: [{ text: prompt }] }],
-      },
-    };
-
-    sendBtn.disabled = true;
-    statusEl.className = "status";
-    statusEl.textContent = "送信中...";
-    metaEl.textContent = "";
-    outputEl.textContent = "";
-
+    if (!url) throw new Error("config.js の GAS_WEB_APP_URL を設定してください。");
+    let res;
     try {
-      // GAS の CORS プリフライト回避のため text/plain で JSON 文字列を送信
-      const res = await fetch(url, {
+      // CORS のプリフライトを避けるため text/plain で JSON 文字列を送る
+      res = await fetch(url, {
         method: "POST",
-        headers: {
-          "Content-Type": "text/plain;charset=utf-8",
-        },
-        body: JSON.stringify(requestBody),
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(body),
       });
+    } catch (e) {
+      throw new Error("GAS に接続できませんでした。通信状態と、GAS の公開設定（アクセスできるユーザー: 全員）を確認してください。");
+    }
+    let data;
+    try { data = JSON.parse(await res.text()); }
+    catch (e) { throw new Error("GAS から想定外の応答が返りました。GAS を新バージョンでデプロイし直してください。"); }
+    if (data.error) throw new Error(data.error.message || String(data.error));
+    return data;
+  }
 
-      const rawText = await res.text();
-      let data;
-      try {
-        data = JSON.parse(rawText);
-      } catch (e) {
-        throw new Error("JSON 以外のレスポンスを受信しました: " + rawText.slice(0, 200));
-      }
+  /* ---------- タブ ---------- */
 
-      if (!res.ok || data.error) {
-        const msg = (data.error && (data.error.message || data.error)) || `HTTP ${res.status}`;
-        throw new Error(msg);
-      }
+  const tabs = ["dash", "add", "test"];
+  function showTab(name, focus) {
+    tabs.forEach((t) => {
+      const on = t === name;
+      $("p-" + t).hidden = !on;
+      $("tab-" + t).setAttribute("aria-selected", on);
+      $("tab-" + t).tabIndex = on ? 0 : -1;
+    });
+    if (focus) $("tab-" + name).focus();
+    if (name === "dash" && data) render();
+  }
+  tabs.forEach((t, i) => {
+    $("tab-" + t).addEventListener("click", () => showTab(t));
+    $("tab-" + t).addEventListener("keydown", (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (d) showTab(tabs[(i + d + tabs.length) % tabs.length], true);
+    });
+  });
 
-      const text =
-        data.candidates &&
-        data.candidates[0] &&
-        data.candidates[0].content &&
-        data.candidates[0].content.parts &&
-        data.candidates[0].content.parts[0] &&
-        data.candidates[0].content.parts[0].text;
+  /* ---------- 日付（日本時間・UTC日付として計算） ---------- */
 
-      const usage = data.usageMetadata || {};
-      statusEl.className = "status ok";
-      statusEl.textContent = "成功（スプレッドシートへログ記録済み）";
-      metaEl.textContent =
-        `入力: ${usage.promptTokenCount || 0} / 出力: ${usage.candidatesTokenCount || 0} / 合計: ${usage.totalTokenCount || 0} トークン`;
-      outputEl.textContent = text || JSON.stringify(data, null, 2);
+  const DAY = 86400000;
+  const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(demo ? DEMO_NOW : new Date());
+  const toMs = (s) => Date.parse(s + "T00:00:00Z");
+  const toStr = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const addDays = (s, n) => toStr(toMs(s) + n * DAY);
+  const span = (a, b) => Math.round((toMs(b) - toMs(a)) / DAY) + 1;
+  const md = (s) => Number(s.slice(5, 7)) + "/" + Number(s.slice(8, 10));
+  const jp = (s) => Number(s.slice(0, 4)) + "年" + Number(s.slice(5, 7)) + "月" + Number(s.slice(8, 10)) + "日";
+  const monthEnd = (s) => toStr(Date.UTC(Number(s.slice(0, 4)), Number(s.slice(5, 7)), 0));
+
+  function bucketOf(date, unit) {
+    if (unit === "month") return date.slice(0, 7) + "-01";
+    if (unit === "week") return addDays(date, -((new Date(toMs(date)).getUTCDay() + 6) % 7)); // 月曜はじまり
+    return date;
+  }
+  function buckets(from, to, unit) {
+    const out = [];
+    let b = bucketOf(from, unit);
+    while (b <= to) {
+      out.push(b);
+      b = unit === "month" ? addDays(monthEnd(b), 1) : addDays(b, unit === "week" ? 7 : 1);
+    }
+    return out;
+  }
+  function bucketName(b, unit) {
+    if (unit === "month") return Number(b.slice(0, 4)) + "年" + Number(b.slice(5, 7)) + "月";
+    if (unit === "week") return md(b) + "〜" + md(addDays(b, 6)) + " の週";
+    return jp(b) + "（" + "日月火水木金土"[new Date(toMs(b)).getUTCDay()] + "）";
+  }
+
+  /* ---------- 状態 ---------- */
+
+  let data = null;
+  let demo = false;
+  let slots = {}; // サイト名 → 色番号（期間や絞り込みを変えても色は変わらない）
+  const DEMO_NOW = new Date("2026-12-31T12:00:00+09:00");
+
+  const metric = () => $("fMetric").value;
+  const val = (r) => ({ jpy: r.usd * data.usdJpy, usd: r.usd, tokens: r.input + r.output, calls: r.calls }[metric()]);
+  const sum = (rows, f) => rows.reduce((t, r) => t + f(r), 0);
+  const color = (site) => "var(--s" + (slots[site] || 0) + ")";
+
+  function fmtNum(v, digits) { return v.toLocaleString("ja-JP", { minimumFractionDigits: digits || 0, maximumFractionDigits: digits || 0 }); }
+  function fmtMan(v) {
+    if (v >= 1e8) return fmtNum(v / 1e8, 1) + "億";
+    if (v >= 1e5) return fmtNum(v / 1e4, v < 1e6 ? 1 : 0) + "万";
+    return fmtNum(v);
+  }
+  function fmt(v, m) {
+    m = m || metric();
+    if (m === "jpy") return (v > 0 && v < 100 ? fmtNum(v, v < 1 ? 2 : 1) : fmtNum(v)) + "円";
+    if (m === "usd") return "$" + fmtNum(v, v > 0 && v < 1 ? 4 : 2);
+    return m === "tokens" ? fmtMan(v) : fmtNum(v) + "回";
+  }
+  function fmtAxis(v, step) {
+    const digits = step < 1 ? Math.min(4, Math.ceil(-Math.log10(step) - 1e-9)) : 0;
+    if (metric() === "usd") return "$" + fmtNum(v, digits);
+    if (metric() === "jpy") return (v >= 1e5 ? fmtMan(v) : fmtNum(v, digits)) + "円";
+    return fmtMan(v);
+  }
+
+  function group(rows, keyOf) {
+    const m = new Map();
+    rows.forEach((r) => { const k = keyOf(r); m.set(k, (m.get(k) || 0) + val(r)); });
+    return m;
+  }
+
+  /* ---------- 読み込み ---------- */
+
+  function setData(d) {
+    data = d;
+    const totals = new Map();
+    d.rows.forEach((r) => totals.set(r.site, (totals.get(r.site) || 0) + r.usd + r.calls * 1e-9));
+    const order = [...totals.keys()].sort((a, b) => totals.get(b) - totals.get(a));
+    slots = {};
+    order.slice(0, MAX_SERIES).forEach((s, i) => { slots[s] = i + 1; });
+
+    const keep = $("fSite").value;
+    $("fSite").replaceChildren(el("option", { value: "" }, "すべて"), ...order.slice().sort().map((s) => el("option", { value: s }, s)));
+    $("fSite").value = totals.has(keep) ? keep : "";
+
+    if (d.spreadsheetId) $("sheetId").value = d.spreadsheetId;
+    $("login").hidden = true;
+    $("dash").hidden = false;
+    $("demoNote").hidden = !demo;
+    $("logout").hidden = demo;
+    render();
+  }
+
+  async function load(pin) {
+    $("dash").style.opacity = 0.5;
+    $("reload").disabled = $("loginBtn").disabled = true;
+    $("loginBtn").textContent = "読み込み中…";
+    try {
+      const d = await callGas({ action: "getUsage", pin });
+      if (!d.ok || !d.rows) throw new Error("GAS が古いバージョンのままです。新しい Code.gs を貼り付け、新バージョンでデプロイしてください。");
+      demo = false;
+      setData(d);
+      $("dashMsg").textContent = "";
+      return true;
     } catch (err) {
-      statusEl.className = "status ng";
-      statusEl.textContent = "エラー: " + (err && err.message ? err.message : String(err));
-      outputEl.textContent = "エラーが発生しました。スプレッドシートのログ（エラー内容列）も確認してください。";
+      // 旧版の Code.gs は getUsage を Gemini 呼び出しとして扱うため、この文言になる
+      const msg = /payload が指定/.test(err.message)
+        ? "GAS が古いバージョンのままです。新しい Code.gs を貼り付け、新バージョンでデプロイしてください。" : err.message;
+      if (/暗証番号/.test(msg)) { store.clear(); data = null; }
+      if (!data) { $("dash").hidden = true; $("login").hidden = false; }
+      $(data ? "dashMsg" : "loginMsg").textContent = msg;
+      return false;
     } finally {
-      sendBtn.disabled = false;
+      $("dash").style.opacity = "";
+      $("reload").disabled = $("loginBtn").disabled = false;
+      $("loginBtn").textContent = "利用料を見る";
+    }
+  }
+
+  let currentPin = store.get();
+  $("login").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("loginMsg").textContent = "";
+    const pin = $("pin").value.trim();
+    if (!pin) { $("loginMsg").textContent = "暗証番号を入力してください。"; return; }
+    if (await load(pin)) { currentPin = pin; store.set(pin, $("remember").checked); $("pin").value = ""; }
+  });
+  function toLogin() {
+    data = null; demo = false;
+    $("dash").hidden = true; $("login").hidden = false;
+    $("loginMsg").textContent = "";
+  }
+  $("logout").addEventListener("click", () => { store.clear(); currentPin = ""; toLogin(); });
+  $("demoEnd").addEventListener("click", toLogin);
+  $("reload").addEventListener("click", () => (demo ? render() : load(currentPin)));
+  ["fRange", "fUnit", "fSite", "fMetric"].forEach((id) => $(id).addEventListener("change", render));
+
+  /* ---------- 集計して描画 ---------- */
+
+  function currentRange() {
+    const t = today();
+    const first = data.rows.reduce((m, r) => (r.date < m ? r.date : m), t);
+    const v = $("fRange").value;
+    if (v === "month") return { from: t.slice(0, 8) + "01", to: t };
+    if (v === "last") { const to = addDays(t.slice(0, 8) + "01", -1); return { from: to.slice(0, 8) + "01", to }; }
+    if (v === "year") return { from: t.slice(0, 5) + "01-01", to: t };
+    if (v === "all") return { from: first, to: t };
+    return { from: addDays(t, 1 - Number(v)), to: t };
+  }
+
+  let view = null; // CSV 保存用
+  function render() {
+    if (!data) return;
+    const { from, to } = currentRange();
+    const days = span(from, to);
+    const site = $("fSite").value;
+    const unit = $("fUnit").value === "auto" ? (days <= 31 ? "day" : days <= 120 ? "week" : "month") : $("fUnit").value;
+    const mine = data.rows.filter((r) => !site || r.site === site);
+    const rows = mine.filter((r) => r.date >= from && r.date <= to);
+    const bs = buckets(from, to, unit);
+
+    renderSlip(mine, rows, from, to, days, site);
+
+    const bad = [...new Set(rows.filter((r) => r.unpriced).map((r) => r.model))];
+    $("unpriced").hidden = !bad.length;
+    $("unpriced").textContent = "単価が未登録のため、0円で計算しているモデルがあります: " + bad.join("、") + "。スプレッドシートの「gemini_prices」に追加してください。";
+
+    renderTrend(rows, bs, unit, site);
+    renderSites(rows, mine, bs, unit, from, days);
+    renderModels(rows);
+    renderErrors(site);
+    renderTables(rows, bs, unit);
+    $("foot").textContent = "最終更新 " + data.generatedAt + "。金額は、記録したトークン数に有料枠の標準単価を掛けた推定です（1ドル＝" + data.usdJpy +
+      "円）。無料枠での利用、消費税、Google検索連携の料金は反映していません。請求額は Google の請求画面で確認してください。";
+  }
+
+  function change(now, before) {
+    if (!before) return "";
+    const p = Math.round((now / before - 1) * 100);
+    return p === 0 ? "±0%" : (p > 0 ? "▲" : "▼") + Math.abs(p) + "%";
+  }
+  // 前の同じ長さの期間。記録開始より前にかかる場合は比べない
+  function previous(all, from, days) {
+    const pf = addDays(from, -days);
+    const first = data.rows.reduce((m, r) => (r.date < m ? r.date : m), "9999");
+    return first <= pf ? all.filter((r) => r.date >= pf && r.date < from) : null;
+  }
+
+  function renderSlip(mine, rows, from, to, days, site) {
+    const m = metric();
+    const money = m === "usd" ? "usd" : "jpy";
+    const cost = (rs) => sum(rs, (r) => (money === "usd" ? r.usd : r.usd * data.usdJpy));
+    const names = { jpy: "利用料", usd: "利用料", tokens: "トークン数", calls: "呼び出し回数" };
+    $("heroLabel").textContent = (site || "全サイト") + "の" + names[m];
+    document.querySelector(".tag").hidden = m === "tokens" || m === "calls";
+    $("heroValue").textContent = fmt(sum(rows, val));
+    const prev = previous(mine, from, days);
+    const c = prev && change(sum(rows, val), sum(prev, val));
+    $("heroSub").textContent = jp(from) + "〜" + jp(to) + (c ? "　前の" + days + "日間より " + c : "");
+
+    const t = today();
+    const ms = t.slice(0, 8) + "01";
+    const monthCost = cost(mine.filter((r) => r.date >= ms && r.date <= t));
+    const dayNo = Number(t.slice(8));
+    const last = Number(monthEnd(t).slice(8));
+    const lm = addDays(ms, -1);
+    const lastCost = cost(mine.filter((r) => r.date >= lm.slice(0, 8) + "01" && r.date <= lm));
+    const calls = sum(rows, (r) => r.calls);
+    const ng = sum(rows, (r) => r.errors);
+    const tile = (k, v, s) => el("div", {}, el("dt", {}, k), el("dd", {}, v, s ? el("small", {}, s) : null));
+    $("tiles").replaceChildren(
+      tile("今月の利用料", fmt(monthCost, money), "先月は " + fmt(lastCost, money)),
+      tile("今月末の見込み", dayNo < 3 ? "—" : fmt((monthCost / dayNo) * last, money), dayNo < 3 ? "3日から表示します" : "今のペースが続いた場合"),
+      tile("期間中の呼び出し", fmt(calls, "calls"), ng ? "うち失敗 " + fmtNum(ng) + "回（" + fmtNum((ng / calls) * 100, 1) + "%）" : "失敗なし"),
+      tile("1回あたり", calls ? fmt(cost(rows) / calls, money) : "—", "期間中の平均")
+    );
+  }
+
+  /* 積み上げ棒グラフ */
+  function niceMax(v) {
+    if (v <= 0) return { max: 1, step: 0.5 };
+    const raw = v / 4;
+    const p = Math.pow(10, Math.floor(Math.log10(raw)));
+    let step = [1, 2, 2.5, 5, 10].find((k) => k * p >= raw) * p;
+    if (metric() === "calls" || metric() === "tokens") step = Math.max(1, Math.ceil(step));
+    return { max: Math.ceil(v / step - 1e-9) * step, step };
+  }
+
+  function renderTrend(rows, bs, unit, site) {
+    const label = { jpy: "利用料", usd: "利用料", tokens: "トークン数", calls: "呼び出し回数" }[metric()];
+    $("trendTitle").textContent = { day: "日", week: "週", month: "月" }[unit] + "ごとの" + label;
+
+    const byBucket = new Map(bs.map((b) => [b, new Map()]));
+    const present = new Set();
+    rows.forEach((r) => {
+      const s = site || (slots[r.site] ? r.site : OTHER);
+      const m = byBucket.get(bucketOf(r.date, unit));
+      m.set(s, (m.get(s) || 0) + val(r));
+      present.add(s);
+    });
+    const series = [...present].sort((a, b) => (slots[a] || 99) - (slots[b] || 99));
+    $("legend").replaceChildren(...(series.length > 1 ? series.map((s) => el("span", {}, el("i", { class: "sw", style: "background:" + color(s) }), s)) : []));
+
+    const box = $("trend");
+    if (!rows.length) { box.replaceChildren(el("p", { class: "muted" }, "この期間の記録はありません。")); return; }
+
+    const W = Math.max(300, box.clientWidth), H = 300, T = 22, B = 26;
+    const totals = bs.map((b) => [...byBucket.get(b).values()].reduce((a, v) => a + v, 0));
+    const { max, step } = niceMax(Math.max(...totals));
+    const ticks = [];
+    for (let i = 0; i * step <= max + step / 1e6; i++) ticks.push(i * step);
+    const L = Math.max(...ticks.map((t) => fmtAxis(t, step).length)) * 9 + 14;
+    const y = (v) => T + (H - T - B) * (1 - v / max);
+    const band = (W - L) / bs.length;
+    const bw = Math.min(24, Math.max(2, band * 0.7));
+    const root = svg("svg", { width: W, height: H, role: "group", "aria-label": $("trendTitle").textContent + "のグラフ" });
+
+    ticks.forEach((t) => {
+      root.append(svg("line", { x1: L, x2: W, y1: y(t), y2: y(t), class: t ? "grid-l" : "base" }),
+        svg("text", { x: L - 8, y: y(t) + 4, "text-anchor": "end" }, fmtAxis(t, step)));
+    });
+
+    const every = Math.ceil((unit === "month" ? 62 : 46) / band);
+    const peak = totals.indexOf(Math.max(...totals));
+    bs.forEach((b, i) => {
+      const x = L + band * i + (band - bw) / 2;
+      const m = byBucket.get(b);
+      const parts = series.filter((s) => m.get(s) > 0);
+      const g = svg("g", { class: "col", tabindex: totals[i] ? 0 : -1, role: "img", "aria-label": bucketName(b, unit) + " " + fmt(totals[i]) });
+      g.append(svg("rect", { class: "hit", x: L + band * i, y: T, width: band, height: H - T - B }));
+      let acc = 0;
+      parts.forEach((s, k) => {
+        const y0 = y(acc), y1 = y(acc + m.get(s));
+        acc += m.get(s);
+        const gap = k ? 2 : 0; // 積み重ねの境目は地の色で2px空ける
+        const h = Math.max(0.5, y0 - y1 - gap);
+        const top = y0 - gap - h;
+        const r = k === parts.length - 1 ? Math.min(4, h, bw / 2) : 0;
+        g.append(svg("path", {
+          fill: "", style: "fill:" + color(s),
+          d: `M${x},${top + h}V${top + r}q0,${-r} ${r},${-r}h${bw - 2 * r}q${r},0 ${r},${r}V${top + h}z`,
+        }));
+      });
+      if (i === peak && bs.length > 1) {
+        const cx = Math.min(W - 34, Math.max(L + 30, x + bw / 2));
+        g.append(svg("text", { x: cx, y: y(totals[i]) - 7, "text-anchor": "middle", style: "fill:var(--ink);font-weight:700" }, fmt(totals[i])));
+      }
+      if ((bs.length - 1 - i) % every === 0) {
+        const tx = unit === "month" ? (b.slice(2, 4) + "/" + Number(b.slice(5, 7))) : md(b);
+        root.append(svg("text", { x: x + bw / 2, y: H - 7, "text-anchor": "middle" }, tx));
+      }
+      const show = (e) => showTip(e, g, bucketName(b, unit), totals[i], series.slice().reverse().filter((s) => m.get(s) > 0).map((s) => [s, m.get(s)]));
+      g.addEventListener("pointermove", show);
+      g.addEventListener("pointerdown", show);
+      g.addEventListener("focus", show);
+      g.addEventListener("pointerleave", hideTip);
+      g.addEventListener("blur", hideTip);
+      root.append(g);
+    });
+    box.replaceChildren(root);
+  }
+
+  function showTip(e, target, title, total, list) {
+    const tip = $("tip");
+    tip.replaceChildren(el("div", {}, title), el("div", { style: "font-size:1.125rem" }, el("b", {}, fmt(total))),
+      ...(list.length > 1 ? list.map(([s, v]) => el("div", {}, el("i", { style: "background:" + color(s) }), s, el("b", { class: "n" }, fmt(v)))) : []));
+    tip.hidden = false;
+    const r = target.getBoundingClientRect();
+    const px = e.clientX || r.left + r.width / 2, py = e.clientY || r.top + 40;
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.max(8, px + 16 + w > innerWidth - 8 ? px - w - 16 : px + 16) + "px";
+    tip.style.top = Math.max(8, Math.min(innerHeight - h - 8, py - h / 2)) + "px";
+  }
+  function hideTip() { $("tip").hidden = true; }
+  window.addEventListener("scroll", hideTip, { passive: true });
+
+  /* サイトごとの推移 */
+  function renderSites(rows, mine, bs, unit, from, days) {
+    const totals = [...group(rows, (r) => r.site)].sort((a, b) => b[1] - a[1]);
+    const all = totals.reduce((t, x) => t + x[1], 0);
+    const prev = previous(mine, from, days);
+    const prevBy = prev && group(prev, (r) => r.site);
+    const body = totals.map(([s, v]) => {
+      const rs = rows.filter((r) => r.site === s);
+      const by = group(rs, (r) => bucketOf(r.date, unit));
+      const calls = sum(rs, (r) => r.calls), ng = sum(rs, (r) => r.errors);
+      const link = /^[A-Za-z0-9._-]+$/.test(s) && cfg.SITE_BASE_URL && !demo
+        ? el("a", { href: cfg.SITE_BASE_URL + s + "/", target: "_blank", rel: "noopener", "aria-label": s + " を開く" }, "開く") : "";
+      return el("tr", {},
+        el("td", {}, el("button", { class: "site-btn", type: "button", title: "このサイトだけ表示", onclick: () => { $("fSite").value = $("fSite").value === s ? "" : s; render(); } },
+          el("i", { class: "sw", style: "background:" + color(s) }), s)),
+        el("td", { class: "num" }, el("b", {}, fmt(v))),
+        el("td", {}, spark(bs.map((b) => by.get(b) || 0), color(s), s)),
+        el("td", { class: "num" }, all ? Math.round((v / all) * 100) + "%" : "—"),
+        el("td", { class: "num" }, (prevBy && change(v, prevBy.get(s))) || "—"),
+        el("td", { class: "num" }, fmtNum(calls) + "回" + (ng ? "（失敗" + ng + "）" : "")),
+        el("td", {}, link));
+    });
+    $("sites").replaceChildren(
+      el("thead", {}, el("tr", {}, ...["サイト", "合計", "推移", "割合", "前の期間比", "呼び出し", ""].map((h, i) => el("th", { class: h && i && i !== 2 ? "num" : "" }, h)))),
+      el("tbody", {}, ...(body.length ? body : [el("tr", {}, el("td", { colspan: 7, class: "muted" }, "この期間の記録はありません。"))])));
+  }
+
+  function spark(vs, c, name) {
+    const W = innerWidth < 760 ? 96 : 190, H = 34, max = Math.max(...vs) || 1;
+    const x = (i) => (vs.length < 2 ? W / 2 : 4 + ((W - 8) * i) / (vs.length - 1));
+    const y = (v) => H - 3 - (H - 9) * (v / max);
+    const pts = vs.map((v, i) => x(i).toFixed(1) + "," + y(v).toFixed(1));
+    const g = svg("svg", { width: W, height: H, class: "spark", role: "img", "aria-label": name + "の推移。最大 " + fmt(max) + "、直近 " + fmt(vs[vs.length - 1]) });
+    g.append(
+      svg("polygon", { points: `${x(0)},${H - 3} ${pts.join(" ")} ${x(vs.length - 1)},${H - 3}`, style: "fill:" + c, "fill-opacity": 0.12 }),
+      svg("polyline", { points: pts.join(" "), fill: "none", style: "stroke:" + c, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }),
+      svg("circle", { cx: x(vs.length - 1), cy: y(vs[vs.length - 1]), r: 4, style: "fill:" + c + ";stroke:var(--surface);stroke-width:2" }));
+    return g;
+  }
+
+  function renderModels(rows) {
+    const list = [...group(rows, (r) => r.model)].sort((a, b) => b[1] - a[1]);
+    const max = list.length ? list[0][1] || 1 : 1;
+    $("models").replaceChildren(...(list.length ? list.map(([m, v]) => el("div", { class: "bar-row" },
+      el("div", { class: "t" }, el("span", {}, m), el("b", {}, fmt(v))),
+      el("div", { class: "b" }, el("i", { style: "width:" + (v / max) * 100 + "%" })))) : [el("p", { class: "muted" }, "この期間の記録はありません。")]));
+  }
+
+  function renderErrors(site) {
+    const list = (data.recentErrors || []).filter((e) => !site || e.site === site).slice(0, 6);
+    $("errors").replaceChildren(...(list.length ? list.map((e) => el("div", { class: "err" },
+      el("div", {}, el("b", {}, e.site), " ", el("span", { class: "muted" }, e.time + "　" + e.model)),
+      el("div", {}, (e.status ? e.status + "：" : "") + e.message))) : [el("p", { class: "muted" }, "エラーの記録はありません。")]));
+  }
+
+  /* 表・CSV */
+  function renderTables(rows, bs, unit) {
+    const sites = [...group(rows, (r) => r.site)].sort((a, b) => b[1] - a[1]).map((x) => x[0]);
+    const cell = new Map();
+    rows.forEach((r) => { const k = bucketOf(r.date, unit) + "\n" + r.site; cell.set(k, (cell.get(k) || 0) + val(r)); });
+    const lines = bs.slice().reverse().map((b) => {
+      const vs = sites.map((s) => cell.get(b + "\n" + s) || 0);
+      return [b, vs.reduce((a, v) => a + v, 0), ...vs];
+    });
+    view = { head: [{ day: "日付", week: "週の開始日", month: "月" }[unit], "合計", ...sites], lines };
+    $("dataTable").replaceChildren(
+      el("thead", {}, el("tr", {}, ...view.head.map((h, i) => el("th", { class: i ? "num" : "" }, h)))),
+      el("tbody", {}, ...lines.map((l) => el("tr", {}, el("td", {}, unit === "month" ? bucketName(l[0], unit) : l[0]), ...l.slice(1).map((v) => el("td", { class: "num" }, v ? fmt(v) : "0"))))));
+
+    $("sheetLink").href = data.spreadsheetUrl || "#";
+    const p = (v) => "$" + v;
+    $("priceTable").replaceChildren(
+      el("thead", {}, el("tr", {}, ...["モデル名", "適用開始日", "入力", "キャッシュ入力", "出力（思考含む）", "メモ"].map((h, i) => el("th", { class: i > 1 && i < 5 ? "num" : "" }, h)))),
+      el("tbody", {}, ...(data.prices || []).map((r) => el("tr", {}, el("td", {}, r.model), el("td", {}, r.from),
+        el("td", { class: "num" }, p(r.input)), el("td", { class: "num" }, p(r.cached)), el("td", { class: "num" }, p(r.output)), el("td", {}, r.note)))));
+  }
+
+  $("csv").addEventListener("click", () => {
+    if (!view) return;
+    const q = (v) => {
+      let s = String(typeof v === "number" ? Math.round(v * 1e6) / 1e6 : v);
+      if (typeof v === "string" && /^[=+\-@]/.test(s)) s = "'" + s;
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const csv = "\ufeff" + [view.head, ...view.lines].map((l) => l.map(q).join(",")).join("\r\n");
+    const a = el("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: (demo ? "sample-" : "") + "gemini-usage-" + today() + ".csv" });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  let timer;
+  let lastW = innerWidth;
+  window.addEventListener("resize", () => {
+    if (innerWidth === lastW) return; // スマホのアドレスバー伸縮では描き直さない
+    lastW = innerWidth;
+    clearTimeout(timer);
+    timer = setTimeout(render, 150);
+  });
+
+  /* ---------- サンプルデータ ---------- */
+
+  $("demoBtn").addEventListener("click", () => {
+    demo = true;
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const P = { "gemini-3.8-flash": [0.75, 3.75], "gemini-helium": [1.5, 7.5], "gemini-3.5-flash-lite": [0.3, 2.5], "gemini-3.8-flash-tts": [0.5, 9] };
+    const sites = [["sample-recipe", 14, "gemini-3.8-flash", 1.0], ["sample-radio", 9, "gemini-3.8-flash-tts", 1.7], ["sample-novel", 5, "gemini-helium", 2.2],
+      ["sample-haiku", 11, "gemini-3.5-flash-lite", 1.0], ["sample-travel", 6, "gemini-3.8-flash", 1.1], ["sample-memo", 8, "gemini-3.5-flash-lite", 0.9],
+      ["sample-quiz", 4, "gemini-3.8-flash", 0.8], ["sample-diary", 3, "gemini-3.8-flash", 0.7], ["sample-map", 2, "gemini-3.5-flash-lite", 0.6]];
+    const rows = [];
+    for (let d = 0; d < 150; d++) {
+      const date = addDays("2026-12-31", d - 149);
+      sites.forEach(([site, n, model, size], i) => {
+        if (d < i * 9) return;
+        const calls = Math.round(n * (0.3 + rnd()) * (0.6 + d / 200) * (site === "sample-novel" && d > 125 ? 2.4 : 1));
+        if (!calls) return;
+        const input = Math.round(calls * 1900 * size), output = Math.round(calls * 1500 * size * (0.7 + rnd() * 0.6));
+        rows.push({ date, site, model, calls, errors: rnd() > 0.93 ? 1 : 0, input, output, usd: (input * P[model][0] + output * P[model][1]) / 1e6, unpriced: 0 });
+      });
+    }
+    setData({
+      ok: true, generatedAt: "サンプル", usdJpy: 162.5, rows,
+      recentErrors: [{ time: "2026-12-30 21:14", site: "sample-radio", model: "gemini-3.8-flash-tts", status: 429, message: "（サンプル）利用回数の上限に達しました" }],
+      prices: Object.entries(P).map(([model, p]) => ({ model, from: "2026-01-01", input: p[0], cached: p[0] / 10, output: p[1], note: "サンプル" })),
+    });
+  });
+
+  /* ---------- サイトを追加 ---------- */
+
+  $("copyCode").addEventListener("click", async () => {
+    const msg = $("copyMsg");
+    const site = $("siteName").value.trim();
+    const id = ($("sheetId").value.match(/\/d\/([\w-]+)/) || [null, $("sheetId").value.trim()])[1];
+    const fail = (t) => { msg.className = "msg ng"; msg.textContent = t; };
+    if (!/^[A-Za-z0-9._-]+$/.test(site)) return fail("サイト名を、リポジトリ名（半角英数字とハイフンなど）で入力してください。");
+    if (!/^[\w-]{20,}$/.test(id)) return fail("スプレッドシートIDを入力してください。先に「利用料」を開くと自動で入ります。");
+    let code;
+    try {
+      const res = await fetch("./gas/GeminiUsageReporter.gs", { cache: "no-cache" });
+      if (!res.ok) throw new Error();
+      code = (await res.text()).replace("__SITE_NAME__", site).replace("__SPREADSHEET_ID__", id)
+        .replace("__SHEET_NAME__", ((data && data.logSheetName) || "gemini_usage_log").replace(/[\\']/g, "\\$&"));
+    } catch (e) { return fail("gas/GeminiUsageReporter.gs を読み込めませんでした。GitHub にアップロードされているか確認してください。"); }
+    $("codeOut").value = code;
+    $("codeOut").hidden = false;
+    msg.className = "msg ok";
+    try { await navigator.clipboard.writeText(code); msg.textContent = site + " 用のコードをコピーしました。"; }
+    catch (e) { $("codeOut").select(); msg.textContent = "下の欄のコードをコピーしてください。"; }
+  });
+
+  /* ---------- 送信テスト ---------- */
+
+  $("appName").value = cfg.APP_NAME || "";
+  $("projectHint").value = cfg.PROJECT_HINT || "";
+  if (cfg.DEFAULT_MODEL) $("model").value = cfg.DEFAULT_MODEL;
+
+  $("sendBtn").addEventListener("click", async () => {
+    const status = $("status");
+    const prompt = $("prompt").value.trim();
+    if (!prompt) { status.className = "msg ng"; status.textContent = "プロンプトを入力してください。"; return; }
+    $("sendBtn").disabled = true;
+    status.className = "msg"; status.textContent = "送信中…";
+    $("meta").textContent = $("output").textContent = "";
+    try {
+      const d = await callGas({
+        pin: currentPin,
+        appName: $("appName").value.trim() || "unknown-web",
+        projectHint: $("projectHint").value.trim(),
+        model: $("model").value,
+        payload: { contents: [{ parts: [{ text: prompt }] }] },
+      });
+      const parts = (d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts) || [];
+      const u = d.usageMetadata || {};
+      status.className = "msg ok";
+      status.textContent = "成功しました。スプレッドシートに記録しています。";
+      $("meta").textContent = `入力 ${u.promptTokenCount || 0}／出力 ${u.candidatesTokenCount || 0}／思考 ${u.thoughtsTokenCount || 0}／合計 ${u.totalTokenCount || 0} トークン`;
+      $("output").textContent = parts.filter((p) => p.text && !p.thought).map((p) => p.text).join("") || JSON.stringify(d, null, 2);
+    } catch (err) {
+      status.className = "msg ng";
+      status.textContent = "エラー: " + err.message;
+    } finally {
+      $("sendBtn").disabled = false;
     }
   });
+
+  /* ---------- 開始 ---------- */
+
+  if (currentPin) load(currentPin); else $("login").hidden = false;
 })();
