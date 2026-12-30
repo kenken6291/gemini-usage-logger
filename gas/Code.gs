@@ -8,19 +8,21 @@
  * - VIEW_PIN           : ★必須。ダッシュボードを見るための暗証番号（6文字以上がおすすめ）
  * - USD_JPY            : 円換算レート（省略時 162.5）
  * - PROXY_REQUIRE_PIN  : "true" にすると、doPost 経由の Gemini 呼び出しにも暗証番号が必要になる
+ * - ALERT_DAILY_JPY    : 1日の推定利用料がこの円を超えたらメールで知らせる（省略時 500、0で停止）
+ * - ALERT_EMAIL        : 知らせる宛先（省略時は、このGASを実行しているアカウント）
  *
  * 初回と更新時は setup() を1回実行してください。
  */
 
 // 画面の「バージョン情報」に表示されます
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const APP_VERSION_DATE = '2026-12-31';
 
 const LOG_HEADERS = [
   '日時(JST)', 'アプリ名', 'プロジェクト目安', 'モデル名', 'HTTPステータス', '成否',
   '入力トークン', '出力トークン', '合計トークン', '処理時間(ms)', 'APIキー末尾', 'エラー内容',
   // ここから追加列（既存の12列はそのまま）
-  '思考トークン', 'キャッシュ入力', '音声入力', '画像出力', '実モデル', '記録元',
+  '思考トークン', 'キャッシュ入力', '音声入力', '画像出力', '実モデル', '記録元', '処理', '検索回数',
 ];
 
 const PRICE_SHEET_NAME = 'gemini_prices';
@@ -32,6 +34,11 @@ const PRICE_HEADERS = ['モデル名', '適用開始日', '入力', '音声入�
  * 空欄の音声入力・画像出力は、通常の入力・出力と同じ単価で計算します。
  */
 const DEFAULT_PRICES = [
+  ['gemini-4-helium', '2026-01-01', 1.5, '', 0.075, 7.5, '', 'gemini-helium の別名'],
+  ['gemini-flash-latest', '2026-01-01', 0.75, '', 0.075, 3.75, '', '3.8 Flash として計算（実モデルが分かる場合はそちらを優先）'],
+  ['gemini-flash-latest', '2027-01-01', 1.5, '', 0.15, 7.5, '', '3.8 Flash として計算'],
+  ['gemini-flash-lite-latest', '2026-01-01', 0.3, '', 0.03, 2.5, '', '3.5 Flash-Lite として計算'],
+  ['gemini-2.5-flash-image', '2026-01-01', 0.3, '', '', 30, 30, '画像生成'],
   ['gemini-helium', '2026-01-01', 1.5, '', 0.075, 7.5, '', ''],
   ['gemini-4-hydrogen', '2026-01-01', 1.5, '', 0.075, 7.5, '', ''],
   ['gemini-4-neon', '2026-01-01', 3, '', 0.15, 15, '', ''],
@@ -75,6 +82,10 @@ function doPost(e) {
     if (body.action === 'getUsage') {
       checkPin_(body.pin);
       return json_(getUsage_());
+    }
+    if (body.action === 'setBilling') {
+      checkPin_(body.pin);
+      return json_(setBilling_(body.month, body.amount));
     }
 
     if (PropertiesService.getScriptProperties().getProperty('PROXY_REQUIRE_PIN') === 'true') {
@@ -194,6 +205,8 @@ function callGeminiWithLog(options) {
     imageOutTokens: modalityTokens(usage.candidatesTokensDetails, 'IMAGE'),
     servedModel: (parsed && parsed.modelVersion) || '',
     source: 'logger',
+    process: '送信テスト・中継',
+    searches: ((((parsed && parsed.candidates) || [])[0] || {}).groundingMetadata || { webSearchQueries: [] }).webSearchQueries || [],
   });
 
   if (errorMessage) {
@@ -237,12 +250,26 @@ function ensurePriceSheet_(ss) {
   return sheet;
 }
 
+/** 単価表に無いモデルの行だけを足します（書き換えた単価はそのまま）。 */
+function addMissingPrices_(ss) {
+  const sheet = ensurePriceSheet_(ss);
+  const have = {};
+  sheet.getDataRange().getValues().forEach(function (r) { have[String(r[0]).trim()] = true; });
+  const rows = DEFAULT_PRICES.filter(function (r) { return !have[r[0]]; });
+  if (rows.length) sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, PRICE_HEADERS.length).setValues(rows);
+}
+
 /** 初回・更新時に1回実行：シートの準備と設定の確認 */
 function setup() {
   const ss = getLogSpreadsheet_();
   if (!ss) throw new Error('LOG_SPREADSHEET_ID を設定してください。');
   ensureLogSheet_(ss);
-  ensurePriceSheet_(ss);
+  addMissingPrices_(ss);
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'checkAlerts') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('checkAlerts').timeBased().everyHours(1).create();
+  Logger.log('急増のお知らせ: 1日 ' + alertLimit_() + '円を超えたら ' + (alertEmail_() || '（宛先不明。ALERT_EMAIL を設定してください）') + ' へメール');
   const pin = PropertiesService.getScriptProperties().getProperty('VIEW_PIN');
   Logger.log('準備できました: ' + ss.getUrl());
   Logger.log(pin ? 'VIEW_PIN: 設定済み' : '⚠ スクリプト プロパティ VIEW_PIN（暗証番号）を設定してください');
@@ -280,6 +307,8 @@ function appendGeminiLogRow_(rowObj) {
       rowObj.imageOutTokens,
       safeCell_(rowObj.servedModel),
       rowObj.source,
+      rowObj.process,
+      rowObj.searches.length,
     ]);
   } finally {
     lock.releaseLock();
@@ -368,11 +397,13 @@ function getUsage_() {
       ? (plainIn * p.input + audioIn * p.audioIn + cached * p.cached + textOut * p.output + imageOut * p.imageOut) / 1e6
       : 0;
 
-    const key = JSON.stringify([date, site, model]);
+    const process = String(r[18] || '');
+    const key = JSON.stringify([date, site, model, process]);
     const g = groups[key] || (groups[key] = {
-      date: date, site: site, model: model, calls: 0, errors: 0, input: 0, output: 0, usd: 0, unpriced: 0,
+      date: date, site: site, model: model, process: process, calls: 0, searches: 0, errors: 0, input: 0, output: 0, usd: 0, unpriced: 0,
     });
     g.calls += 1;
+    g.searches += n(r[19]);
     if (!ok) g.errors += 1;
     g.input += prompt + toolInput;
     g.output += candidates + thoughts;
@@ -390,11 +421,84 @@ function getUsage_() {
     usdJpy: Number(PropertiesService.getScriptProperties().getProperty('USD_JPY')) || 162.5,
     rows: Object.keys(groups).map(function (k) { return groups[k]; }),
     recentErrors: errors.slice(-20).reverse(),
+    billing: readBilling_(ss),
+    alertDailyJpy: alertLimit_(),
     prices: prices,
     spreadsheetId: ss.getId(),
     spreadsheetUrl: ss.getUrl(),
     logSheetName: ensureLogSheet_(ss).getName(),
   };
+}
+
+/* ========== Google の請求額との照合 ========== */
+
+const BILLING_SHEET_NAME = 'gemini_billing';
+
+function readBilling_(ss) {
+  const sheet = ss.getSheetByName(BILLING_SHEET_NAME);
+  const out = {};
+  if (!sheet) return out;
+  const tz = ss.getSpreadsheetTimeZone();
+  sheet.getDataRange().getValues().slice(1).forEach(function (r) {
+    const m = r[0] instanceof Date ? Utilities.formatDate(r[0], tz, 'yyyy-MM') : String(r[0]);
+    if (/^\d{4}-\d{2}$/.test(m)) out[m] = Number(r[1]) || 0;
+  });
+  return out;
+}
+
+function setBilling_(month, amount) {
+  const value = Number(amount);
+  if (!/^\d{4}-\d{2}$/.test(String(month)) || !(value >= 0)) throw new Error('請求額は0以上の数字で入力してください。');
+  const ss = getLogSpreadsheet_();
+  let sheet = ss.getSheetByName(BILLING_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(BILLING_SHEET_NAME);
+    sheet.appendRow(['月', '請求額(円)', '入力日時']);
+  }
+  const months = readBilling_(ss);
+  months[month] = value;
+  const now = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+  const rows = Object.keys(months).sort().map(function (m) { return ["'" + m, months[m], now]; });
+  sheet.getRange(2, 1, rows.length, 3).setValues(rows);
+  return { ok: true, billing: months };
+}
+
+/* ========== 急増のお知らせ ========== */
+
+function alertLimit_() {
+  const v = PropertiesService.getScriptProperties().getProperty('ALERT_DAILY_JPY');
+  return v === null || v === '' || isNaN(Number(v)) ? 500 : Number(v);
+}
+
+function alertEmail_() {
+  return PropertiesService.getScriptProperties().getProperty('ALERT_EMAIL') || Session.getEffectiveUser().getEmail();
+}
+
+/** 1時間ごとに実行。1日の推定利用料が基準を超えたら知らせ、以後は2倍・4倍…になるたびに知らせます。 */
+function checkAlerts() {
+  const limit = alertLimit_();
+  if (!(limit > 0)) return;
+  const usage = getUsage_();
+  const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+  const rows = usage.rows.filter(function (r) { return r.date === today; });
+  const total = rows.reduce(function (s, r) { return s + r.usd; }, 0) * usage.usdJpy;
+  if (total < limit) return;
+
+  const level = Math.floor(Math.log(total / limit) / Math.LN2 + 1e-9) + 1;
+  const props = PropertiesService.getScriptProperties();
+  const sent = String(props.getProperty('ALERT_SENT') || '').split('|');
+  if (sent[0] === today && Number(sent[1]) >= level) return;
+
+  const top = rows.slice().sort(function (a, b) { return b.usd - a.usd; }).slice(0, 5).map(function (r, i) {
+    return (i + 1) + '. ' + r.site + '　' + Math.round(r.usd * usage.usdJpy) + '円　' + r.calls + '回\n   モデル: ' + r.model + '\n   処理: ' + (r.process || '（記録なし）');
+  });
+  MailApp.sendEmail(alertEmail_(), '【Gemini検針票】今日の利用料が' + Math.round(total) + '円になりました',
+    '今日（' + today + '）の推定利用料が、お知らせの基準（' + limit + '円）を超えました。\n\n' +
+    '■ 多い順\n' + top.join('\n') + '\n\n' +
+    '止めたいときは、該当サイトの GAS の「トリガー」を削除するか、APIキーを外してください。\n' +
+    'https://kenken6291.github.io/gemini-usage-logger/\n\n' +
+    '※記録用コードを入れたサイトの分だけの集計です。');
+  props.setProperty('ALERT_SENT', today + '|' + level);
 }
 
 function maskApiKey_(key) {

@@ -4,6 +4,7 @@
 
   // 更新したら先頭に1件足す。先頭が現在のバージョンになる（index.html の ?v= も同じ番号にする）
   const VERSIONS = [
+    { v: "2.2.0", date: "2026-12-31", notes: ["「増えた原因を調べる」を追加（サイト・処理・モデル別に、ふだんとの差を表示）", "1日の利用料が基準を超えたらメールでお知らせ", "Google の請求額との照合と、記録の設置状況を追加", "Gemini の新しい呼び出し方（interactions）の記録に対応"] },
     { v: "2.1.0", date: "2026-12-31", notes: ["バージョン情報と更新履歴を追加"] },
     { v: "2.0.0", date: "2026-12-31", notes: ["サイトごとの利用料の推移をグラフで表示", "暗証番号による閲覧制限を追加", "各サイト用の記録コードを作る「サイトを追加」画面を追加"] },
     { v: "1.0.0", date: "", notes: ["Gemini の呼び出しとスプレッドシートへの記録（送信テスト）"] },
@@ -250,6 +251,10 @@
     $("unpriced").textContent = "単価が未登録のため、0円で計算しているモデルがあります: " + bad.join("、") + "。スプレッドシートの「gemini_prices」に追加してください。";
 
     renderTrend(rows, bs, unit, site);
+    if (!$("causeDay").value) $("causeDay").value = peakDay();
+    renderCause();
+    renderBilling();
+    renderCover();
     renderSites(rows, mine, bs, unit, from, days);
     renderModels(rows);
     renderErrors(site);
@@ -373,6 +378,15 @@
         const tx = unit === "month" ? (b.slice(2, 4) + "/" + Number(b.slice(5, 7))) : md(b);
         root.append(svg("text", { x: x + bw / 2, y: H - 7, "text-anchor": "middle" }, tx));
       }
+      g.addEventListener("click", () => {
+        // 週・月表示のときは、その中でいちばん高かった日を選ぶ
+        const inB = rows.filter((r) => bucketOf(r.date, unit) === b);
+        const best = [...group(inB, (r) => r.date)].sort((p, q) => q[1] - p[1])[0];
+        if (!best) return;
+        $("causeDay").value = best[0];
+        renderCause();
+        $("cause").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
+      });
       const show = (e) => showTip(e, g, bucketName(b, unit), totals[i], series.slice().reverse().filter((s) => m.get(s) > 0).map((s) => [s, m.get(s)]));
       g.addEventListener("pointermove", show);
       g.addEventListener("pointerdown", show);
@@ -397,6 +411,128 @@
   }
   function hideTip() { $("tip").hidden = true; }
   window.addEventListener("scroll", hideTip, { passive: true });
+
+  /* 増えた原因 */
+  // 直近14日で、いちばん利用料が高かった日
+  function peakDay() {
+    const t = today();
+    const days = group14(data.rows.filter((r) => r.date > addDays(t, -14) && r.date <= t));
+    return days.length ? days[0][0] : t;
+  }
+  function group14(rows) {
+    const m = new Map();
+    rows.forEach((r) => m.set(r.date, (m.get(r.date) || 0) + r.usd));
+    return [...m].sort((a, b) => b[1] - a[1]);
+  }
+  function processName(p) {
+    if (!p) return { main: "（記録なし）", sub: "" };
+    const list = p.split(" > ");
+    if (list[0] === "doPost" || list[0] === "doGet") {
+      const own = list.slice(1).filter((x) => !/^(route_?|handle_?|dispatch_?|main_?)$/i.test(x));
+      return { main: own[0] || list[0], sub: "画面からの操作：" + p };
+    }
+    return { main: list[0], sub: list.length > 1 ? "自動実行または手動実行：" + p : "" };
+  }
+  function renderCause() {
+    if (!data) return;
+    const day = $("causeDay").value;
+    const site = $("fSite").value;
+    const mine = data.rows.filter((r) => !site || r.site === site);
+    const on = mine.filter((r) => r.date === day);
+    if (!day || !on.length) {
+      $("causeLead").textContent = "この日の記録はありません。";
+      $("causeTable").replaceChildren();
+      return;
+    }
+    const first = mine.reduce((m, r) => (r.date < m ? r.date : m), day);
+    const from = first > addDays(day, -14) ? first : addDays(day, -14);
+    const baseDays = Math.max(0, span(from, day) - 1);
+    const base = mine.filter((r) => r.date >= from && r.date < day);
+    const keyOf = (r) => [r.site, r.process || "", r.model].join("\n");
+    const nowBy = group(on, keyOf), baseBy = group(base, keyOf);
+    const list = [...nowBy].map(([k, v]) => {
+      const [s, p, m] = k.split("\n");
+      const usual = baseDays ? (baseBy.get(k) || 0) / baseDays : null;
+      const rs = on.filter((r) => keyOf(r) === k);
+      return { s, p, m, v, usual, diff: usual === null ? v : v - usual, calls: sum(rs, (r) => r.calls), searches: sum(rs, (r) => r.searches || 0) };
+    }).sort((a, b) => b.diff - a.diff);
+    const total = sum(on, val);
+    const top = list[0];
+    const usualAll = baseDays ? sum(base, val) / baseDays : null;
+    const lead = [jp(day) + "は合計 " + fmt(total) + "。"];
+    if (usualAll === null) lead.push("前の日の記録がないので、ふだんとの比較はまだできません。");
+    else lead.push("ふだんは1日 " + fmt(usualAll) + "です。");
+    if (top.diff > 0) lead.push((usualAll === null ? "いちばん多いのは " : "いちばん増えたのは ") + top.s + " の「" + processName(top.p).main + "」で、" + (usualAll === null ? "" : "+") + fmt(top.diff) + "です。");
+    $("causeLead").textContent = lead.join("");
+    $("causeTable").replaceChildren(
+      el("thead", {}, el("tr", {}, ...["サイト", "処理", "モデル", "この日", "ふだん", "増えた分", "呼び出し", "検索"].map((h, i) => el("th", { class: i > 2 ? "num" : "" }, h)))),
+      el("tbody", {}, ...list.slice(0, 15).map((x) => {
+        const p = processName(x.p);
+        return el("tr", {},
+          el("td", {}, el("i", { class: "sw", style: "margin-right:8px;background:" + color(x.s) }), el("b", {}, x.s)),
+          el("td", { title: p.sub }, p.main, p.sub ? el("div", { class: "muted path" }, p.sub) : null),
+          el("td", {}, x.m),
+          el("td", { class: "num" }, el("b", {}, fmt(x.v))),
+          el("td", { class: "num" }, x.usual === null ? "—" : fmt(x.usual)),
+          el("td", { class: "num" }, x.usual === null ? "—" : (x.diff > 0 ? "+" : x.diff < 0 ? "−" : "") + fmt(Math.abs(x.diff))),
+          el("td", { class: "num" }, fmtNum(x.calls) + "回"),
+          el("td", { class: "num" }, x.searches ? fmtNum(x.searches) + "回" : "—"));
+      })));
+  }
+  $("causeDay").addEventListener("change", renderCause);
+
+  /* 請求額との照合 */
+  function renderBilling() {
+    if (!$("billMonth").value) $("billMonth").value = today().slice(0, 7);
+    const m = $("billMonth").value;
+    const saved = (data.billing || {})[m];
+    const logged = sum(data.rows.filter((r) => r.date.slice(0, 7) === m), (r) => r.usd) * data.usdJpy;
+    if (document.activeElement !== $("billAmount")) $("billAmount").value = saved === undefined ? "" : saved;
+    $("billForm").hidden = demo;
+    const bar = $("billBar");
+    bar.hidden = !(saved > 0);
+    if (!(saved > 0)) {
+      $("billLead").textContent = "Google の画面の総費用を入れると、記録できている割合が分かります。残りは、記録用コードを入れていないサイトや、サイト以外での利用分です。";
+      return;
+    }
+    const p = Math.round((logged / saved) * 100);
+    bar.firstElementChild.style.width = Math.min(100, p) + "%";
+    $("billLead").textContent = "請求額 " + fmt(saved, "jpy") + " のうち、記録できたのは " + fmt(logged, "jpy") + "（" + p + "%）。" +
+      (saved > logged ? "残り " + fmt(saved - logged, "jpy") + "は、まだどこで使われたか分かりません。" : "推定のほうが大きいのは、割引や無料枠の分です。");
+  }
+  $("billMonth").addEventListener("change", () => { $("billAmount").blur(); renderBilling(); });
+  $("billForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("billMsg");
+    if ($("billAmount").value === "") { msg.className = "msg ng"; msg.textContent = "請求額を入力してください。"; return; }
+    msg.className = "msg"; msg.textContent = "保存中…";
+    try {
+      const d = await callGas({ action: "setBilling", pin: currentPin, month: $("billMonth").value, amount: Number($("billAmount").value) });
+      if (!d.billing) throw new Error("GAS が古いバージョンのままです。新しい Code.gs でデプロイし直してください。");
+      data.billing = d.billing;
+      document.activeElement.blur();
+      renderBilling();
+      msg.className = "msg ok"; msg.textContent = "保存しました。";
+    } catch (err) { msg.className = "msg ng"; msg.textContent = err.message; }
+  });
+
+  /* 記録の設置状況 */
+  function renderCover() {
+    const last = new Map();
+    if (data && !demo) data.rows.forEach((r) => { if (r.process !== "送信テスト・中継" && r.process && (!last.has(r.site) || last.get(r.site) < r.date)) last.set(r.site, r.date); });
+    const sites = window.GEMINI_SITES || [];
+    const done = sites.filter((s) => last.has(s.name)).length;
+    $("coverLead").textContent = data && !demo ? sites.length + "サイト中 " + done + "サイトで記録を確認" : "「利用料」にログインすると、設置済みかどうかが分かります";
+    const list = sites.slice().sort((a, b) => last.has(a.name) - last.has(b.name) || (a.first ? 0 : 1) - (b.first ? 0 : 1) || b.updated.localeCompare(a.updated));
+    $("coverTable").replaceChildren(
+      el("thead", {}, el("tr", {}, ...["サイト", "記録", "コードの更新日", "メモ", ""].map((h) => el("th", {}, h)))),
+      el("tbody", {}, ...list.map((s) => el("tr", {},
+        el("td", {}, el("b", {}, s.name)),
+        el("td", {}, last.has(s.name) ? "記録あり（最終 " + md(last.get(s.name)) + "）" : data && !demo ? "まだ記録なし" : "—"),
+        el("td", {}, s.updated),
+        el("td", { class: "wrapcell" }, [s.first ? "先に設置" : "", s.note || ""].filter(Boolean).join("。")),
+        el("td", {}, el("button", { type: "button", class: "link", onclick: () => { $("siteName").value = s.name; $("copyCode").click(); $("siteName").scrollIntoView({ block: "center" }); } }, "コードを作る"))))));
+  }
 
   /* サイトごとの推移 */
   function renderSites(rows, mine, bs, unit, from, days) {
@@ -515,7 +651,7 @@
         const calls = Math.round(n * (0.3 + rnd()) * (0.6 + d / 200) * (site === "sample-novel" && d > 125 ? 2.4 : 1));
         if (!calls) return;
         const input = Math.round(calls * 1900 * size), output = Math.round(calls * 1500 * size * (0.7 + rnd() * 0.6));
-        rows.push({ date, site, model, calls, errors: rnd() > 0.93 ? 1 : 0, input, output, usd: (input * P[model][0] + output * P[model][1]) / 1e6, unpriced: 0 });
+        rows.push({ date, site, model, process: i % 3 === 2 ? "autoCreate > callGemini_" : "doPost > " + (model.includes("tts") ? "speak_" : "generate_") + " > callGemini_", searches: 0, calls, errors: rnd() > 0.93 ? 1 : 0, input, output, usd: (input * P[model][0] + output * P[model][1]) / 1e6, unpriced: 0 });
       });
     }
     setData({
@@ -594,5 +730,6 @@
 
   /* ---------- 開始 ---------- */
 
+  renderCover();
   if (currentPin) load(currentPin); else $("login").hidden = false;
 })();

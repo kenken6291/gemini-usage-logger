@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex" />
   <title>Gemini 検針票｜サイト別の利用料</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2314524a'/><path d='M8 23v-6M14 23V9M20 23v-9M26 23V12' stroke='white' stroke-width='3.4' stroke-linecap='round'/></svg>" />
-  <link rel="stylesheet" href="./style.css?v=2.1.0" />
+  <link rel="stylesheet" href="./style.css?v=2.2.0" />
 </head>
 <body>
   <header class="top">
@@ -87,6 +87,26 @@
           <div id="trend" class="chart"></div>
         </section>
 
+        <section class="card" id="cause">
+          <div class="card-head"><h2>増えた原因を調べる</h2>
+            <label class="inline">調べる日 <input type="date" id="causeDay" /></label></div>
+          <p id="causeLead"></p>
+          <div class="scroll"><table id="causeTable"></table></div>
+          <p class="muted">グラフの棒を押しても日を選べます。「ふだん」は、その前の14日間の1日平均です。</p>
+        </section>
+
+        <section class="card">
+          <h2>Google の請求額との照合</h2>
+          <p id="billLead"></p>
+          <div id="billBar" class="cover" hidden><i></i></div>
+          <form id="billForm" class="bill">
+            <label>月 <input type="month" id="billMonth" /></label>
+            <label>Google の画面の「総費用」（円） <input type="number" id="billAmount" min="0" step="1" inputmode="numeric" /></label>
+            <button class="ghost" type="submit">保存</button>
+          </form>
+          <p id="billMsg" class="msg" role="status"></p>
+        </section>
+
         <section class="card">
           <div class="card-head"><h2>サイトごとの推移</h2><span class="muted">小さなグラフの高さは、サイトごとの最大値に合わせています</span></div>
           <div class="scroll"><table class="sites" id="sites"></table></div>
@@ -125,7 +145,7 @@
     <section id="p-add" role="tabpanel" aria-labelledby="tab-add" hidden>
       <div class="card">
         <h2>サイトの利用料を集計に加える</h2>
-        <p>Gemini を使っているサイトの GAS に、記録用のコードを1ファイル追加します。サイトごとに1回だけの作業です。</p>
+        <p>Gemini を使っているサイトの GAS に、記録用のコードを追加します。サイトごとに1回だけの作業です。</p>
         <label class="field" for="siteName">サイト名（GitHub のリポジトリ名）</label>
         <input id="siteName" type="text" placeholder="例: nokori-mono2" autocapitalize="off" autocomplete="off" />
         <label class="field" for="sheetId">スプレッドシートID（「利用料」を開くと自動で入ります）</label>
@@ -135,11 +155,15 @@
         <textarea id="codeOut" readonly hidden aria-label="追加するコード"></textarea>
         <ol class="steps">
           <li>そのサイトの Apps Script を開き、「ファイル ＋」→「スクリプト」で新しいファイルを作って貼り付け、保存します。</li>
-          <li>元からあるコード（<code>Code.gs</code> など）を開き、Ctrl+H で <code>UrlFetchApp.fetch(</code> を <code>geminiFetch_(</code> にすべて置換します。貼り付けたファイルは置換しません。</li>
-          <li>関数 <code>geminiLogTest</code> を1回実行し、権限を承認します。</li>
+          <li>元からあるコード（<code>Code.gs</code> など）を開き、Ctrl+H で <code>UrlFetchApp.fetch(</code> を <code>usageFetch_(</code> にすべて置換します。<code>UrlFetchApp.fetchAll(</code> があれば <code>usageFetchAll_(</code> に置換します。貼り付けたファイルは置換しません。</li>
+          <li>関数 <code>usageLogTest</code> を1回実行し、権限を承認します。承認前にデプロイすると、サイトが動かなくなることがあります。</li>
           <li>「デプロイを管理」→ 鉛筆 → 「新バージョン」→「デプロイ」で反映します。</li>
         </ol>
-        <p class="muted">Gemini 以外への通信はそのまま通り、記録に失敗してもサイトは止まりません。コード内に <code>UrlFetchApp.fetchAll(</code> があれば <code>geminiFetchAll_(</code> に置換してください。</p>
+        <p class="muted">Gemini 以外への通信はそのまま通り、記録に失敗してもサイトは止まりません。</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>記録の設置状況</h2><span class="muted" id="coverLead"></span></div>
+        <div class="scroll"><table id="coverTable"></table></div>
       </div>
     </section>
 
@@ -182,7 +206,8 @@
   </footer>
 
   <div id="tip" class="tip" hidden></div>
-  <script src="./config.js?v=2.1.0"></script>
-  <script src="./app.js?v=2.1.0"></script>
+  <script src="./config.js?v=2.2.0"></script>
+  <script src="./sites.js?v=2.2.0"></script>
+  <script src="./app.js?v=2.2.0"></script>
 </body>
 </html>

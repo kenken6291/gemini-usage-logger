@@ -140,3 +140,16 @@ pre { margin: 12px 0 0; padding: 14px; background: var(--bg); border-radius: 8px
 .ver-now dd { font-size: 1rem; }
 .ver-item { margin-top: 10px; }
 .ver-item ul { margin: 2px 0 0; padding-left: 1.4em; }
+
+/* 原因・照合・設置状況 */
+.inline { display: flex; align-items: center; gap: 8px; font-size: .875rem; color: var(--muted); white-space: nowrap; }
+.inline input { width: auto !important; }
+#causeLead, #billLead { margin: 0 0 10px; }
+#causeTable td { vertical-align: top; }
+.path { font-size: .8125rem; max-width: 26em; white-space: normal; overflow-wrap: anywhere; }
+.cover { height: 14px; border-radius: 4px; background: var(--grid); margin: 4px 0 14px; }
+.cover i { display: block; height: 100%; border-radius: 4px; background: var(--s1); min-width: 2px; }
+.bill { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: end; }
+.bill label { font-size: .875rem; color: var(--muted); }
+.wrapcell { white-space: normal; min-width: 14em; }
+.col { cursor: pointer; }

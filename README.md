@@ -13,6 +13,7 @@ GitHub Pages で公開している各サイトの Gemini 利用量を1つの Goo
 | --- | --- |
 | `index.html` `style.css` `app.js` | 画面（利用料・サイトを追加・送信テスト） |
 | `config.js` | GAS の URL などの設定 |
+| `sites.js` | Gemini を使っているサイトの一覧（設置状況の表示用）。サイトが増えたら1行足す |
 | `gas/Code.gs` | このサイトの GAS 本体（記録と集計） |
 | `gas/GeminiUsageReporter.gs` | 各サイトの GAS に追加する記録部品のひな形。GitHub に置いたままにする |
 
@@ -21,7 +22,7 @@ GitHub Pages で公開している各サイトの Gemini 利用量を1つの Goo
 1. GitHub に、このフォルダのファイルをすべて上書きアップロードする。
 2. 記録用の Apps Script を開き、`Code.gs` の中身を `gas/Code.gs` で全部置き換えて保存する。
 3. 「プロジェクトの設定」→「スクリプト プロパティ」に `VIEW_PIN`（自分で決めた暗証番号）を追加する。
-4. 関数 `setup` を1回実行する。記録シートに新しい列が、別シートに単価表 `gemini_prices` ができる。既存の記録は消えない。
+4. 関数 `setup` を1回実行し、権限を承認する。新しい列と単価表の追加、1時間ごとの見張り（`checkAlerts`）の登録をする。既存の記録は消えない。
 5. 「デプロイを管理」→ 鉛筆 → 「新バージョン」→「デプロイ」。URL は変わらない。
 6. サイトを開き、暗証番号を入れる。
 7. 「サイトを追加」画面の手順で、集計したいサイトを1つずつ加える。
@@ -37,6 +38,8 @@ GitHub Pages で公開している各サイトの Gemini 利用量を1つの Goo
 | `LOG_SPREADSHEET_ID` | | 記録先。紐づきの GAS なら省略可 |
 | `LOG_SHEET_NAME` | | 省略時 `gemini_usage_log` |
 | `USD_JPY` | | 円換算レート。省略時 162.5 |
+| `ALERT_DAILY_JPY` | | 1日の推定利用料がこの円を超えたらメールで知らせる。その後は2倍・4倍になるたびに知らせる。省略時 500、0で停止 |
+| `ALERT_EMAIL` | | 知らせる宛先。省略時は GAS を実行しているアカウント |
 | `PROXY_REQUIRE_PIN` | おすすめ | `true` にすると、この GAS 経由の Gemini 呼び出しに暗証番号が必要になる。未設定だと、公開されている URL を知った人が自分のキーで Gemini を呼び出せる。ほかのサイトがこの URL を直接使っている場合は、そのサイトが止まるので注意 |
 
 ## バージョン情報
@@ -53,5 +56,5 @@ GitHub Pages で公開している各サイトの Gemini 利用量を1つの Goo
 - 単価は `gemini_prices` シートで直せます。値上げは、適用開始日を変えた行を追加します。
 - 単価のないモデルは0円になり、画面に注意が出ます。
 - 無料枠、消費税、検索連携、キャッシュ保存料、バッチ割引、20万トークン超の割増は反映しません。
-- 記録の対象は `generateContent` と `streamGenerateContent` です。Live API、動画生成、ブラウザから直接 Gemini を呼ぶサイトは対象外です。
+- 記録の対象は `generateContent`、`streamGenerateContent`、`interactions` です。Live API、動画生成、ブラウザから直接 Gemini を呼ぶサイトは対象外です。
 - 記録部品を入れる前の利用分は、さかのぼって集計できません。

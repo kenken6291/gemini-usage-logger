@@ -1,102 +1,111 @@
-/**
- * Gemini 利用量の記録部品（各サイトの GAS に1ファイル追加して使います）
- *
- * 使い方:
- * 1. サイトの GAS に「スクリプト」ファイルを追加し、この内容を貼り付ける
- * 2. 既存コードの UrlFetchApp.fetch( を geminiFetch_( に置換する
- *    （UrlFetchApp.fetchAll( は geminiFetchAll_( に置換）
- *    ※このファイル自身は置換しないでください
- * 3. geminiLogTest を1回実行して権限を承認する
- * 4. デプロイを管理 → 編集 → 新バージョン で更新する
- *
- * Gemini 以外への通信は、記録せずにそのまま通します。
- * 記録に失敗しても、サイト本体の動きは止まりません。
- */
-const GEMINI_LOG_SITE = '__SITE_NAME__';
-const GEMINI_LOG_SPREADSHEET_ID = '__SPREADSHEET_ID__';
-const GEMINI_LOG_SHEET = '__SHEET_NAME__';
 
-function geminiFetch_(url, options) {
+/* =========================================================
+ * Gemini 利用量の記録部品 v2（gemini-usage-logger 用）
+ *   - UrlFetchApp.fetch の代わりに usageFetch_ を使うと、Gemini の呼び出しだけを記録します
+ *   - Gemini 以外への通信はそのまま通し、記録に失敗してもサイト本体は止まりません
+ *   - 貼り付け後、usageLogTest を1回実行して権限を承認してからデプロイしてください
+ * ======================================================= */
+const USAGE_LOG_SITE = '__SITE_NAME__';
+const USAGE_LOG_SPREADSHEET_ID = '__SPREADSHEET_ID__';
+const USAGE_LOG_SHEET = '__SHEET_NAME__';
+
+function usageFetch_(url, options) {
   const startedAt = new Date();
   let res;
   try {
-    res = options === undefined ? UrlFetchApp.fetch(url) : UrlFetchApp.fetch(url, options);
+    res = options === undefined ? UrlFetchApp['fetch'](url) : UrlFetchApp['fetch'](url, options);
   } catch (err) {
-    geminiLog_(url, options, null, startedAt, err);
+    usageLog_(url, options, null, startedAt, err);
     throw err;
   }
-  geminiLog_(url, options, res, startedAt, null);
+  usageLog_(url, options, res, startedAt, null);
   return res;
 }
 
-function geminiFetchAll_(requests) {
+function usageFetchAll_(requests) {
   const startedAt = new Date();
-  const list = UrlFetchApp.fetchAll(requests);
+  const list = UrlFetchApp['fetchAll'](requests);
   list.forEach(function (res, i) {
     const req = requests[i];
-    geminiLog_(typeof req === 'string' ? req : req.url, req, res, startedAt, null);
+    usageLog_(typeof req === 'string' ? req : req.url, req, res, startedAt, null);
   });
   return list;
 }
 
-function geminiLog_(url, options, res, startedAt, fetchError) {
+function usageLog_(url, options, res, startedAt, fetchError) {
   try {
-    const m = String(url).match(/^https:\/\/generativelanguage\.googleapis\.com\/.*\/models\/([^:\/?]+):(generateContent|streamGenerateContent)/);
-    if (!m) return;
+    const u0 = String(url);
+    if (u0.indexOf('https://generativelanguage.googleapis.com/') !== 0) return;
+    const m = u0.match(/\/models\/([^:\/?]+):(generateContent|streamGenerateContent)/);
+    const isInteraction = /\/interactions(\?|$)/.test(u0);
+    if (!m && !isInteraction) return; // モデル一覧・ファイル送信・トークン数の計算などは対象外
+    if (isInteraction && String((options && options.method) || 'get').toLowerCase() !== 'post') return;
 
     const status = res ? res.getResponseCode() : 0;
     const text = res ? res.getContentText() : '';
-    const data = geminiLogParse_(text);
-    const u = data.usageMetadata || {};
+    const data = usageLogParse_(text);
     const ok = status >= 200 && status < 300;
-    let message = '';
-    if (!ok) message = String((data.error && data.error.message) || (fetchError && fetchError.message) || text).slice(0, 300);
-
-    const headers = (options && options.headers) || {};
-    const inUrl = String(url).match(/[?&]key=([^&]+)/);
-    const key = String(headers['x-goog-api-key'] || headers['X-Goog-Api-Key'] || (inUrl && inUrl[1]) || '');
-    // エラー文に URL が含まれても、APIキーは記録しない
-    if (key) message = message.split(key).join('***');
-    if (/^[=+\-@]/.test(message)) message = "'" + message;
-
-    const tokens = function (details, modality) {
-      return (details || []).reduce(function (sum, d) {
-        return sum + (d.modality === modality ? (d.tokenCount || 0) : 0);
+    const n = function (v) { return Number(v) || 0; };
+    const pick = function (list, name, field) {
+      return (list || []).reduce(function (sum, d) {
+        return sum + (String(d.modality).toUpperCase() === name ? n(d[field]) : 0);
       }, 0);
     };
-    const prompt = u.promptTokenCount || 0;
-    const out = u.candidatesTokenCount || 0;
-    const thoughts = u.thoughtsTokenCount || 0;
 
-    const sheet = SpreadsheetApp.openById(GEMINI_LOG_SPREADSHEET_ID).getSheetByName(GEMINI_LOG_SHEET);
-    if (!sheet) throw new Error('記録シートがありません: ' + GEMINI_LOG_SHEET);
+    let model = m ? decodeURIComponent(m[1]) : '';
+    let served = data.modelVersion || '';
+    let v; // [入力, 出力, 合計, 思考, キャッシュ, 音声入力, 画像出力, 検索回数]
+    if (isInteraction) {
+      const u = data.usage || {};
+      try { model = JSON.parse(options.payload).model || ''; } catch (e) { /* noop */ }
+      served = data.model || '';
+      const out = n(u.total_output_tokens), th = n(u.total_thought_tokens), inp = n(u.total_input_tokens);
+      const searches = (u.grounding_tool_count || []).reduce(function (s, g) { return s + n(g.count); }, 0);
+      v = [inp, out, n(u.total_tokens) || inp + out + th, th, n(u.total_cached_tokens),
+        pick(u.input_tokens_by_modality, 'AUDIO', 'tokens'), pick(u.output_tokens_by_modality, 'IMAGE', 'tokens'), searches];
+    } else {
+      const u = data.usageMetadata || {};
+      const out = n(u.candidatesTokenCount), th = n(u.thoughtsTokenCount), inp = n(u.promptTokenCount);
+      const g = ((data.candidates || [])[0] || {}).groundingMetadata || {};
+      v = [inp, out, n(u.totalTokenCount) || inp + out + th, th, n(u.cachedContentTokenCount),
+        pick(u.promptTokensDetails, 'AUDIO', 'tokenCount'), pick(u.candidatesTokensDetails, 'IMAGE', 'tokenCount'), (g.webSearchQueries || []).length];
+    }
+
+    let message = '';
+    if (!ok) message = String((data.error && data.error.message) || (fetchError && fetchError.message) || text).slice(0, 300);
+    const headers = (options && options.headers) || {};
+    const inUrl = u0.match(/[?&]key=([^&]+)/);
+    const key = String(headers['x-goog-api-key'] || headers['X-Goog-Api-Key'] || (inUrl && inUrl[1]) || '');
+    if (key) message = message.split(key).join('***'); // APIキーは記録しない
+    if (/^[=+\-@]/.test(message)) message = "'" + message;
+
+    const sheet = SpreadsheetApp.openById(USAGE_LOG_SPREADSHEET_ID).getSheetByName(USAGE_LOG_SHEET);
+    if (!sheet) throw new Error('記録シートがありません: ' + USAGE_LOG_SHEET);
     sheet.appendRow([
       Utilities.formatDate(startedAt, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss'),
-      GEMINI_LOG_SITE,
-      GEMINI_LOG_SITE,
-      decodeURIComponent(m[1]),
-      status,
-      ok ? 'OK' : 'NG',
-      prompt,
-      out,
-      u.totalTokenCount || (prompt + out + thoughts),
-      new Date().getTime() - startedAt.getTime(),
-      key.length >= 6 ? '...' + key.slice(-4) : '***',
-      message,
-      thoughts,
-      u.cachedContentTokenCount || 0,
-      tokens(u.promptTokensDetails, 'AUDIO'),
-      tokens(u.candidatesTokensDetails, 'IMAGE'),
-      data.modelVersion || '',
-      'reporter',
+      USAGE_LOG_SITE, USAGE_LOG_SITE, model || '（不明）', status, ok ? 'OK' : 'NG',
+      v[0], v[1], v[2], new Date().getTime() - startedAt.getTime(),
+      key.length >= 6 ? '...' + key.slice(-4) : '***', message,
+      v[3], v[4], v[5], v[6], served, 'reporter2', usageLogCaller_(), v[7],
     ]);
   } catch (err) {
     console.warn('Gemini利用量の記録に失敗: ' + (err && err.message ? err.message : err));
   }
 }
 
-/** 通常の JSON と、ストリーミング（SSE・JSON配列）の両方から利用量を取り出します。 */
-function geminiLogParse_(text) {
+/** どの処理から呼ばれたか（例: doPost > explain_ > geminiPost_）。先頭が doPost 以外なら自動実行や手動実行 */
+function usageLogCaller_() {
+  const names = [];
+  String(new Error().stack || '').split('\n').forEach(function (line) {
+    const m = line.match(/^\s*at (?:async )?(?:Object\.)?([A-Za-z_$][\w$]*) \(/);
+    if (!m || /^(usage(Fetch|FetchAll|Log|LogCaller)_|__GS_|Array|Error|eval)/.test(m[1])) return;
+    if (names[0] !== m[1]) names.unshift(m[1]);
+  });
+  return (names.length > 5 ? [names[0]].concat(names.slice(-4)) : names).join(' > ') || '（不明）';
+}
+
+/** 通常の JSON と、ストリーミング（SSE・JSON配列）の両方から利用量を取り出す */
+function usageLogParse_(text) {
   try {
     const j = JSON.parse(text);
     if (!Array.isArray(j)) return j || {};
@@ -107,14 +116,16 @@ function geminiLogParse_(text) {
     if (line.indexOf('data:') !== 0) return;
     try {
       const j = JSON.parse(line.slice(5));
-      if (j.usageMetadata) last = j;
+      const x = j.interaction || j;
+      if (x.usageMetadata || x.usage) last = x;
     } catch (e) { /* 途中の行は無視 */ }
   });
   return last;
 }
 
 /** 権限の承認と接続確認（Gemini は呼びません。シートにも書き込みません） */
-function geminiLogTest() {
-  const sheet = SpreadsheetApp.openById(GEMINI_LOG_SPREADSHEET_ID).getSheetByName(GEMINI_LOG_SHEET);
-  Logger.log(sheet ? '✅ 接続できました（サイト名: ' + GEMINI_LOG_SITE + '）' : '❌ シート ' + GEMINI_LOG_SHEET + ' が見つかりません');
+function usageLogTest() {
+  const sheet = SpreadsheetApp.openById(USAGE_LOG_SPREADSHEET_ID).getSheetByName(USAGE_LOG_SHEET);
+  UrlFetchApp.fetch('https://www.google.com/generate_204', { muteHttpExceptions: true }); // 通信の権限も確認
+  Logger.log(sheet ? '✅ 接続できました（サイト名: ' + USAGE_LOG_SITE + '）' : '❌ シート ' + USAGE_LOG_SHEET + ' が見つかりません');
 }
