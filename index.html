@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex" />
   <title>Gemini 検針票｜サイト別の利用料</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2314524a'/><path d='M8 23v-6M14 23V9M20 23v-9M26 23V12' stroke='white' stroke-width='3.4' stroke-linecap='round'/></svg>" />
-  <link rel="stylesheet" href="./style.css?v=2.3.0" />
+  <link rel="stylesheet" href="./style.css?v=2.4.0" />
 </head>
 <body>
   <header class="top">
@@ -14,6 +14,7 @@
       <h1>Gemini 検針票</h1>
       <nav role="tablist" aria-label="画面の切り替え">
         <button role="tab" id="tab-dash" aria-controls="p-dash" aria-selected="true">利用料</button>
+        <button role="tab" id="tab-access" aria-controls="p-access" aria-selected="false" tabindex="-1">許可の管理<span id="accessBadge" class="badge" hidden></span></button>
         <button role="tab" id="tab-add" aria-controls="p-add" aria-selected="false" tabindex="-1">サイトを追加</button>
         <button role="tab" id="tab-test" aria-controls="p-test" aria-selected="false" tabindex="-1">送信テスト</button>
       </nav>
@@ -175,6 +176,40 @@
       </div>
     </section>
 
+    <!-- 許可の管理 -->
+    <section id="p-access" role="tabpanel" aria-labelledby="tab-access" hidden>
+      <div id="accessLogin" class="card login">
+        <h2>暗証番号が必要です</h2>
+        <p class="muted">「利用料」の画面で暗証番号を入れると、許可の管理ができます。</p>
+        <button type="button" class="primary" id="accessGo">暗証番号を入力する</button>
+      </div>
+      <div id="access" hidden>
+        <p id="accessMsg" class="msg ng" role="status"></p>
+        <section class="card wait-card" id="waitCard" hidden>
+          <div class="card-head"><h2>登録の申し込み</h2><span class="muted" id="waitLead"></span></div>
+          <div id="waitList"></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>登録を許可する人</h2><span class="muted" id="memberLead"></span></div>
+          <div class="filters">
+            <label class="grow">探す <input id="accessQ" type="search" placeholder="名前・メール・サイト名" /></label>
+            <label>状態
+              <select id="accessState"><option value="">すべて</option><option>許可</option><option>申請中</option><option>拒否</option></select>
+            </label>
+            <button type="button" class="primary" id="addMember">人を追加</button>
+            <button type="button" class="ghost" id="accessReload">更新</button>
+          </div>
+          <div class="scroll"><table id="memberTable"></table></div>
+          <p class="muted">ここで決めるのは「新しく登録できるか」です。拒否や削除をしても、すでに登録済みの会員は止まりません。止めるときは、各サイトの会員シートで操作してください。</p>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2>サイトごとの1日の上限</h2><button type="button" class="ghost" id="addLimit">サイト別に追加</button></div>
+          <div class="scroll"><table id="limitTable"></table></div>
+          <p class="muted">回数か金額のどちらかに達すると、そのサイトは翌日の0時まで Gemini を止めます。0 にすると完全に止まります。許可制のコードに貼り替えたサイトだけに効きます。</p>
+        </section>
+      </div>
+    </section>
+
     <!-- サイトを追加 -->
     <section id="p-add" role="tabpanel" aria-labelledby="tab-add" hidden>
       <div class="card">
@@ -191,6 +226,7 @@
           <li>そのサイトの Apps Script を開き、「ファイル ＋」→「スクリプト」で新しいファイルを作って貼り付け、保存します。</li>
           <li>元からあるコード（<code>Code.gs</code> など）を開き、Ctrl+H で <code>UrlFetchApp.fetch(</code> を <code>usageFetch_(</code> にすべて置換します。<code>UrlFetchApp.fetchAll(</code> があれば <code>usageFetchAll_(</code> に置換します。貼り付けたファイルは置換しません。</li>
           <li>関数 <code>usageLogTest</code> を1回実行し、権限を承認します。承認前にデプロイすると、サイトが動かなくなることがあります。</li>
+          <li>会員登録があるサイトは、登録処理でメールアドレスの形式を確かめた直後に <code>if (!accessAllowed_(email, nickname)) throw new Error(accessMessage_());</code> を足すと、許可した人だけが登録できます。</li>
           <li>「デプロイを管理」→ 鉛筆 → 「新バージョン」→「デプロイ」で反映します。</li>
         </ol>
         <p class="muted">Gemini 以外への通信はそのまま通り、記録に失敗してもサイトは止まりません。</p>
@@ -239,9 +275,59 @@
     </details>
   </footer>
 
+  <dialog id="memberDlg" aria-labelledby="mTitle">
+    <form id="memberForm" novalidate>
+      <h2 id="mTitle"></h2>
+      <label class="field" for="mEmail">メールアドレス</label>
+      <input id="mEmail" type="email" autocomplete="off" autocapitalize="off" maxlength="254" />
+      <label class="field" for="mName">名前</label>
+      <input id="mName" type="text" autocomplete="off" maxlength="50" />
+      <label class="field" for="mState">状態</label>
+      <select id="mState"><option>許可</option><option>申請中</option><option>拒否</option></select>
+      <fieldset>
+        <legend>使えるサイト</legend>
+        <label class="check"><input type="radio" name="mScope" id="mAll" /> 全サイト</label>
+        <label class="check"><input type="radio" name="mScope" id="mSome" /> 選んだサイトだけ</label>
+        <div id="mPick">
+          <input id="mFilter" type="search" placeholder="サイト名で絞り込む" aria-label="サイト名で絞り込む" />
+          <div id="mSites" class="picks"></div>
+          <p class="muted" id="mCount" aria-live="polite"></p>
+        </div>
+      </fieldset>
+      <label class="field" for="mMemo">メモ</label>
+      <input id="mMemo" type="text" autocomplete="off" maxlength="100" />
+      <p id="mMsg" class="msg ng" role="alert"></p>
+      <div class="dlg-acts">
+        <button type="submit" class="primary" id="mSave">保存</button>
+        <button type="button" class="ghost" id="mCancel">やめる</button>
+        <button type="button" class="link danger" id="mDelete">一覧から削除</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="limitDlg" aria-labelledby="lTitle">
+    <form id="limitForm" novalidate>
+      <h2 id="lTitle"></h2>
+      <label class="field" for="lSite">サイト</label>
+      <select id="lSite"></select>
+      <label class="field" for="lCalls">1日の回数</label>
+      <input id="lCalls" type="number" min="0" step="1" inputmode="numeric" />
+      <label class="field" for="lYen">1日の金額（円）</label>
+      <input id="lYen" type="number" min="0" step="1" inputmode="numeric" />
+      <label class="field" for="lMemo">メモ</label>
+      <input id="lMemo" type="text" autocomplete="off" maxlength="100" />
+      <p id="lMsg" class="msg ng" role="alert"></p>
+      <div class="dlg-acts">
+        <button type="submit" class="primary" id="lSave">保存</button>
+        <button type="button" class="ghost" id="lCancel">やめる</button>
+        <button type="button" class="link danger" id="lDelete">この上限を削除</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="tip" class="tip" hidden></div>
-  <script src="./config.js?v=2.3.0"></script>
-  <script src="./sites.js?v=2.3.0"></script>
-  <script src="./app.js?v=2.3.0"></script>
+  <script src="./config.js?v=2.4.0"></script>
+  <script src="./sites.js?v=2.4.0"></script>
+  <script src="./app.js?v=2.4.0"></script>
 </body>
 </html>

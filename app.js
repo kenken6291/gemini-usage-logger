@@ -4,6 +4,7 @@
 
   // 更新したら先頭に1件足す。先頭が現在のバージョンになる（index.html の ?v= も同じ番号にする）
   const VERSIONS = [
+    { v: "2.4.0", date: "2026-12-31", notes: ["「許可の管理」を追加（会員登録の申し込みの許可・拒否、許可する人の一覧、使えるサイトの指定）", "サイトごとの1日の上限を画面から変更", "新しい申し込みをメールでお知らせ"] },
     { v: "2.3.0", date: "2026-12-31", notes: ["「1日の動き（分単位）」を追加（1分〜1時間ごとのグラフと表、呼び出し1回ごとの一覧、CSV保存、自動更新）"] },
     { v: "2.2.0", date: "2026-12-31", notes: ["「増えた原因を調べる」を追加（サイト・処理・モデル別に、ふだんとの差を表示）", "1日の利用料が基準を超えたらメールでお知らせ", "Google の請求額との照合と、記録の設置状況を追加", "Gemini の新しい呼び出し方（interactions）の記録に対応"] },
     { v: "2.1.0", date: "2026-12-31", notes: ["バージョン情報と更新履歴を追加"] },
@@ -65,7 +66,7 @@
 
   /* ---------- タブ ---------- */
 
-  const tabs = ["dash", "add", "test"];
+  const tabs = ["dash", "access", "add", "test"];
   function showTab(name, focus) {
     tabs.forEach((t) => {
       const on = t === name;
@@ -75,6 +76,7 @@
     });
     if (focus) $("tab-" + name).focus();
     if (name === "dash" && data) render();
+    if (name === "access") openAccess();
   }
   tabs.forEach((t, i) => {
     $("tab-" + t).addEventListener("click", () => showTab(t));
@@ -177,6 +179,7 @@
     $("demoNote").hidden = !demo;
     $("logout").hidden = demo;
     render();
+    if (!$("p-access").hidden) openAccess();
   }
 
   async function load(pin) {
@@ -189,6 +192,7 @@
       demo = false;
       currentPin = pin; // 続けて分単位のデータを読むので、先に覚えておく
       setData(d);
+      loadAccess(true); // 申し込みの件数をタブに出す
       $("dashMsg").textContent = "";
       return true;
     } catch (err) {
@@ -215,7 +219,7 @@
     if (await load(pin)) { currentPin = pin; store.set(pin, $("remember").checked); $("pin").value = ""; }
   });
   function toLogin() {
-    data = null; demo = false;
+    data = null; demo = false; access = null; renderBadge();
     day = { date: "", calls: [] }; pick = null;
     $("dayDate").value = $("causeDay").value = "";
     $("dash").hidden = true; $("login").hidden = false;
@@ -834,6 +838,7 @@
 
   $("demoBtn").addEventListener("click", () => {
     demo = true;
+    access = null; demoStore = null;
     let seed = 7;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const P = { "gemini-3.8-flash": [0.75, 3.75], "gemini-helium": [1.5, 7.5], "gemini-3.5-flash-lite": [0.3, 2.5], "gemini-3.8-flash-tts": [0.5, 9] };
@@ -857,6 +862,239 @@
       prices: Object.entries(P).map(([model, p]) => ({ model, from: "2026-01-01", input: p[0], cached: p[0] / 10, output: p[1], note: "サンプル" })),
     });
   });
+
+  /* ---------- 許可の管理 ---------- */
+
+  let access = null; // { members, limits }
+  let editing = null; // 編集中の人（null なら新規）
+  const STATE_CLASS = { "許可": "st-ok", "申請中": "st-wait", "拒否": "st-ng" };
+  const siteText = (list) => (list.length ? list.join("、") : "全サイト");
+  const sayAccess = (text, ok) => { $("accessMsg").className = "msg " + (ok ? "ok" : "ng"); $("accessMsg").textContent = text; };
+
+  async function accessCall(body) {
+    if (demo) return demoAccess(body);
+    let d;
+    try { d = await callGas({ ...body, pin: currentPin }); }
+    catch (err) {
+      if (/payload が指定/.test(err.message)) throw new Error("GAS が古いバージョンのままです。新しい Code.gs を貼り付け、新バージョンでデプロイしてください。");
+      throw err;
+    }
+    if (!d.members) throw new Error("GAS が古いバージョンのままです。新しい Code.gs でデプロイし直してください。");
+    return d;
+  }
+
+  async function loadAccess(quiet) {
+    $("accessReload").disabled = true;
+    if (!quiet) sayAccess("");
+    try { access = await accessCall({ action: "getAccess" }); renderAccess(); }
+    catch (err) { sayAccess(err.message); }
+    finally { $("accessReload").disabled = false; }
+  }
+
+  function openAccess() {
+    const ready = !!data;
+    $("accessLogin").hidden = ready;
+    $("access").hidden = !ready;
+    if (ready && !access) loadAccess();
+    else if (ready) renderAccess();
+  }
+  $("accessGo").addEventListener("click", () => { showTab("dash", true); if (!$("login").hidden) $("pin").focus(); });
+  $("accessReload").addEventListener("click", () => loadAccess());
+
+  // 保存中はボタンを止め、終わったら最新の一覧で描き直す
+  async function saveAccess(body, done, buttons) {
+    buttons.forEach((b) => { b.disabled = true; });
+    try { access = await accessCall(body); renderAccess(); sayAccess(done, true); return ""; }
+    catch (err) { return err.message; }
+    finally { buttons.forEach((b) => { b.disabled = false; }); }
+  }
+
+  function renderBadge() {
+    const n = access ? access.members.filter((m) => m.state === "申請中").length : 0;
+    $("accessBadge").hidden = !n;
+    $("accessBadge").textContent = n;
+    $("accessBadge").setAttribute("aria-label", "申請中 " + n + "件");
+  }
+
+  function renderAccess() {
+    renderBadge();
+    if (!access) return;
+    const wait = access.members.filter((m) => m.state === "申請中").sort((a, b) => b.at.localeCompare(a.at));
+    $("waitCard").hidden = !wait.length;
+    $("waitLead").textContent = wait.length + "件";
+    $("waitList").replaceChildren(...wait.map((m) => {
+      const act = (label, cls, state, sites) => {
+        const b = el("button", { type: "button", class: cls, onclick: async () => {
+          const err = await saveAccess({ action: "saveMember", email: m.email, name: m.name, memo: m.memo, state, sites },
+            state === "許可" ? (m.name || m.email) + " さんを許可しました。本人に、もう一度登録するよう伝えてください。" : m.email + " を拒否しました。", [...row.querySelectorAll("button")]);
+          if (err) sayAccess(err);
+        } }, label);
+        return b;
+      };
+      const row = el("div", { class: "wait" },
+        el("div", { class: "who" }, el("b", {}, m.name || "（名前なし）"), el("div", {}, m.email),
+          el("div", { class: "muted" }, (siteText(m.asked) === "全サイト" ? "" : siteText(m.asked) + " に申し込み　") + m.at)),
+        el("div", { class: "acts" },
+          act("全サイトで許可", "primary", "許可", []),
+          m.asked.length ? act("申し込んだサイトだけ許可", "ghost", "許可", m.asked) : null,
+          act("拒否", "ghost", "拒否", m.sites)));
+      return row;
+    }));
+
+    const q = $("accessQ").value.trim().toLowerCase();
+    const st = $("accessState").value;
+    const list = access.members.filter((m) => (!st || m.state === st) &&
+      (!q || [m.email, m.name, m.memo, ...m.sites, ...m.asked].join(" ").toLowerCase().includes(q)))
+      .sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email, "ja"));
+    const ok = access.members.filter((m) => m.state === "許可").length;
+    $("memberLead").textContent = "許可 " + ok + "人 / 全 " + access.members.length + "人";
+    $("memberTable").replaceChildren(
+      el("thead", {}, el("tr", {}, ...["名前・メールアドレス", "状態", "使えるサイト", "メモ", ""].map((h) => el("th", {}, h)))),
+      el("tbody", {}, ...(list.length ? list.map((m) => el("tr", {},
+        el("td", {}, el("b", {}, m.name || "（名前なし）"), el("div", { class: "mail" }, m.email)),
+        el("td", {}, el("span", { class: "state " + STATE_CLASS[m.state] }, m.state)),
+        el("td", { class: "wrapcell" }, m.state === "許可" ? siteText(m.sites) : "—"),
+        el("td", { class: "wrapcell memo" }, m.memo),
+        el("td", {}, el("button", { type: "button", class: "ghost small", "aria-label": m.email + " を変更", onclick: () => openMember(m) }, "変更"))))
+        : [el("tr", {}, el("td", { colspan: 5, class: "muted" }, access.members.length ? "条件に合う人はいません。" : "まだ誰も登録されていません。「人を追加」から家族や知人を入れてください。"))])));
+
+    // 今日の利用（上限と並べて見る）
+    const used = new Map();
+    data.rows.filter((r) => r.date === today()).forEach((r) => {
+      const u = used.get(r.site) || { calls: 0, jpy: 0 };
+      u.calls += r.calls; u.jpy += r.usd * data.usdJpy; used.set(r.site, u);
+    });
+    const limits = access.limits.slice().sort((a, b) => (b.site === "*") - (a.site === "*") || a.site.localeCompare(b.site));
+    $("limitTable").replaceChildren(
+      el("thead", {}, el("tr", {}, el("th", {}, "サイト"), el("th", { class: "num" }, "1日の回数"), el("th", { class: "num" }, "1日の金額"), el("th", { class: "num" }, "今日の利用"), el("th", {}, "メモ"), el("th", {}))),
+      el("tbody", {}, ...limits.map((l) => {
+        const u = used.get(l.site);
+        return el("tr", {},
+          el("td", {}, el("b", {}, l.site === "*" ? "ほかの全サイト" : l.site)),
+          el("td", { class: "num" }, l.calls === null ? "—" : fmtNum(l.calls) + "回"),
+          el("td", { class: "num" }, l.yen === null ? "—" : fmtNum(l.yen) + "円"),
+          el("td", { class: "num" }, l.site === "*" ? "" : u ? fmtNum(u.calls) + "回・" + fmt(u.jpy, "jpy") : "なし"),
+          el("td", { class: "wrapcell memo" }, l.memo),
+          el("td", {}, el("button", { type: "button", class: "ghost small", "aria-label": (l.site === "*" ? "ほかの全サイト" : l.site) + " の上限を変更", onclick: () => openLimit(l) }, "変更")));
+      })));
+  }
+  $("accessQ").addEventListener("input", renderAccess);
+  $("accessState").addEventListener("change", renderAccess);
+
+  const allSites = () => [...new Set([...(window.GEMINI_SITES || []).map((s) => s.name), ...(access ? access.members.flatMap((m) => m.sites.concat(m.asked)) : [])])]
+    .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+
+  /* 人の追加・変更 */
+  function openMember(m) {
+    editing = m || null;
+    $("mTitle").textContent = m ? "許可の変更" : "人を追加";
+    $("mEmail").value = m ? m.email : "";
+    $("mEmail").readOnly = !!m;
+    $("mName").value = m ? m.name : "";
+    $("mMemo").value = m ? m.memo : "";
+    $("mState").value = m ? m.state : "許可";
+    const some = !!(m && m.sites.length);
+    $(some ? "mSome" : "mAll").checked = true;
+    $("mFilter").value = "";
+    $("mSites").replaceChildren(...allSites().map((s) => {
+      const c = el("input", { type: "checkbox", value: s });
+      c.checked = !!m && m.sites.includes(s);
+      return el("label", {}, c, " " + s);
+    }));
+    $("mDelete").hidden = !m;
+    $("mDelete").textContent = "一覧から削除";
+    delete $("mDelete").dataset.sure;
+    $("mMsg").textContent = "";
+    syncSites();
+    $("memberDlg").showModal();
+    if (!m) $("mEmail").focus();
+  }
+  function syncSites() {
+    $("mMsg").textContent = "";
+    $("mPick").hidden = !$("mSome").checked;
+    const q = $("mFilter").value.trim().toLowerCase();
+    let n = 0;
+    $("mSites").querySelectorAll("label").forEach((l) => {
+      const c = l.firstChild;
+      if (c.checked) n++;
+      l.hidden = !!q && !c.value.toLowerCase().includes(q) && !c.checked;
+    });
+    $("mCount").textContent = n + "サイトを選択中";
+  }
+  ["mAll", "mSome"].forEach((id) => $(id).addEventListener("change", syncSites));
+  $("mFilter").addEventListener("input", syncSites);
+  $("mSites").addEventListener("change", syncSites);
+  $("addMember").addEventListener("click", () => openMember(null));
+  $("mCancel").addEventListener("click", () => $("memberDlg").close());
+  $("memberForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("mEmail").value.trim();
+    const sites = $("mSome").checked ? [...$("mSites").querySelectorAll("input:checked")].map((c) => c.value) : [];
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { $("mMsg").textContent = "メールアドレスを正しく入力してください。"; return; }
+    if ($("mSome").checked && !sites.length) { $("mMsg").textContent = "使えるサイトを1つ以上選んでください。"; return; }
+    $("mMsg").textContent = "";
+    const err = await saveAccess({ action: "saveMember", isNew: !editing, email, name: $("mName").value.trim(), memo: $("mMemo").value.trim(), state: $("mState").value, sites },
+      ($("mName").value.trim() || email) + " さんを保存しました。", [$("mSave"), $("mDelete")]);
+    if (err) $("mMsg").textContent = err; else $("memberDlg").close();
+  });
+  // 1回目で確認、2回目で実行
+  async function sureDelete(btn, body, done, dlg, msg, save) {
+    if (!btn.dataset.sure) { btn.dataset.sure = "1"; btn.textContent = "本当に削除する"; return; }
+    const err = await saveAccess(body, done, [btn, save]);
+    if (err) msg.textContent = err; else dlg.close();
+  }
+  $("mDelete").addEventListener("click", () => sureDelete($("mDelete"), { action: "deleteMember", email: editing.email }, editing.email + " を一覧から削除しました。", $("memberDlg"), $("mMsg"), $("mSave")));
+
+  /* 上限の追加・変更 */
+  let editLimit = null;
+  function openLimit(l) {
+    editLimit = l || null;
+    const have = new Set(access.limits.map((x) => x.site));
+    const names = l ? [l.site] : allSites().filter((s) => !have.has(s));
+    $("lTitle").textContent = l ? "1日の上限の変更" : "サイト別の上限を追加";
+    $("lSite").replaceChildren(...names.map((s) => el("option", { value: s }, s === "*" ? "ほかの全サイト" : s)));
+    $("lSite").disabled = !!l;
+    const base = l || access.limits.find((x) => x.site === "*") || {};
+    $("lCalls").value = base.calls ?? "";
+    $("lYen").value = base.yen ?? "";
+    $("lMemo").value = l ? l.memo : "";
+    $("lDelete").hidden = !l || l.site === "*";
+    $("lDelete").textContent = "この上限を削除";
+    delete $("lDelete").dataset.sure;
+    $("lMsg").textContent = "";
+    $("limitDlg").showModal();
+  }
+  $("addLimit").addEventListener("click", () => openLimit(null));
+  $("lCancel").addEventListener("click", () => $("limitDlg").close());
+  $("limitForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if ($("lCalls").value === "" || $("lYen").value === "") { $("lMsg").textContent = "回数と金額を入力してください。"; return; }
+    $("lMsg").textContent = "";
+    const site = $("lSite").value;
+    const err = await saveAccess({ action: "saveLimit", isNew: !editLimit, site, calls: Number($("lCalls").value), yen: Number($("lYen").value), memo: $("lMemo").value.trim() },
+      (site === "*" ? "ほかの全サイト" : site) + " の上限を保存しました。反映まで最大5分かかります。", [$("lSave"), $("lDelete")]);
+    if (err) $("lMsg").textContent = err; else $("limitDlg").close();
+  });
+  $("lDelete").addEventListener("click", () => sureDelete($("lDelete"), { action: "deleteLimit", site: editLimit.site }, editLimit.site + " は「ほかの全サイト」の上限に戻りました。", $("limitDlg"), $("lMsg"), $("lSave")));
+
+  /* サンプル表示中は、画面の中だけで動かす */
+  let demoStore = null;
+  function demoAccess(b) {
+    if (!demoStore) demoStore = {
+      members: [
+        { email: "hanako@example.com", state: "許可", sites: [], name: "花子（サンプル）", asked: [], at: "2026-12-20 10:00", memo: "家族" },
+        { email: "taro@example.com", state: "許可", sites: ["camp-shiori", "kumap"], name: "太郎（サンプル）", asked: ["camp-shiori"], at: "2026-12-22 18:30", memo: "キャンプ仲間" },
+        { email: "jiro@example.com", state: "申請中", sites: [], name: "次郎（サンプル）", asked: ["nokori-mono2"], at: "2026-12-31 09:12", memo: "" },
+      ],
+      limits: [{ site: "*", calls: 300, yen: 200, memo: "ほかのすべてのサイト" }, { site: "shosetsu-kobo", calls: 500, yen: 500, memo: "長い小説を作るため多め" }],
+    };
+    const put = (list, key, item) => { const i = list.findIndex((x) => x[key] === item[key]); if (i < 0) list.push(item); else list[i] = { ...list[i], ...item }; };
+    if (b.action === "saveMember") put(demoStore.members, "email", { asked: [], at: "2026-12-31 12:00", ...(demoStore.members.find((m) => m.email === b.email) || {}), email: b.email, state: b.state, sites: b.sites, name: b.name, memo: b.memo });
+    if (b.action === "deleteMember") demoStore.members = demoStore.members.filter((m) => m.email !== b.email);
+    if (b.action === "saveLimit") put(demoStore.limits, "site", { site: b.site, calls: b.calls, yen: b.yen, memo: b.memo });
+    if (b.action === "deleteLimit") demoStore.limits = demoStore.limits.filter((l) => l.site !== b.site);
+    return demoStore;
+  }
 
   /* ---------- サイトを追加 ---------- */
 
@@ -928,5 +1166,6 @@
   /* ---------- 開始 ---------- */
 
   renderCover();
+  if (location.hash === "#access") showTab("access");
   if (currentPin) load(currentPin); else $("login").hidden = false;
 })();

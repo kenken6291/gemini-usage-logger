@@ -171,3 +171,47 @@ h3 { font-size: 1rem; margin: 18px 0 0; }
 .day-calls { align-items: center; margin: 18px 0 0; } .day-calls h3 { margin: 0; }
 #dayPick { margin: 14px 0 0; }
 @media (max-width: 760px) { .day-filters > label:first-child, .filters .auto { grid-column: 1 / -1; } }
+
+/* 許可の管理 */
+.badge { display: inline-block; min-width: 1.5em; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: var(--ng); color: var(--surface); font-size: .8125rem; font-weight: 700; line-height: 1.6; text-align: center; }
+#accessMsg { margin: 0 0 14px; }
+.wait-card { border-left: 6px solid var(--s4); }
+.wait { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 20px; padding: 14px 0; border-top: 1px solid var(--grid); }
+.wait:first-child { border-top: 0; padding-top: 0; } .wait:last-child { padding-bottom: 0; }
+.who { min-width: 0; overflow-wrap: anywhere; }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.filters .grow { flex: 1 1 220px; } .filters input { color: var(--ink); font-size: 1rem; }
+.mail { font-size: .875rem; color: var(--muted); }
+.memo { min-width: 8em; }
+.state { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
+.state::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.st-ok { color: var(--ok); } .st-ng { color: var(--ng); } .st-wait::before { background: var(--s4); }
+.small { min-height: 40px; padding: 4px 14px; }
+#limitTable td:last-child, #memberTable td:last-child { padding-right: 0; text-align: right; }
+dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; padding: 22px; background: var(--surface); color: var(--ink); }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog input[readonly] { background: var(--bg); }
+input[type=radio], input[type=checkbox] { width: 18px; height: 18px; min-height: 0; padding: 0; vertical-align: -3px; accent-color: var(--brand); }
+fieldset { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; } legend { font-weight: 700; font-size: .9375rem; padding: 0; margin-bottom: 6px; }
+.picks { max-height: 210px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; padding: 4px 12px; }
+.picks label { display: block; padding: 7px 0; overflow-wrap: anywhere; }
+#mCount { margin: 6px 0 0; }
+.dlg-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
+.danger { color: var(--ng); margin-left: auto; }
+@media (max-width: 760px) {
+  nav { max-width: 100%; } nav button { font-size: .875rem; padding-inline: 8px; }
+  .filters .grow { grid-column: 1 / -1; } .filters #addMember { grid-column: 1 / -1; }
+  .acts { width: 100%; } .acts button { flex: 1 1 auto; }
+  /* 表はカードに組み替えて、横に動かさずに読めるようにする */
+  #memberTable thead, #limitTable thead { display: none; }
+  #memberTable, #limitTable, #memberTable tbody, #limitTable tbody { display: block; }
+  #memberTable tr, #limitTable tr { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 12px 0; border-bottom: 1px solid var(--grid); }
+  #memberTable td, #limitTable td { border: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+  #memberTable td:nth-child(3)::before { content: "使えるサイト: "; color: var(--muted); }
+  #memberTable td:nth-child(4), #limitTable td:nth-child(5) { grid-column: 1; color: var(--muted); font-size: .875rem; }
+  #memberTable td:last-child { grid-column: 2; grid-row: 2 / span 2; align-self: end; }
+  #limitTable .num { text-align: left; grid-column: 1; }
+  #limitTable td:nth-child(2)::before { content: "回数: "; color: var(--muted); } #limitTable td:nth-child(3)::before { content: "金額: "; color: var(--muted); }
+  #limitTable td:nth-child(4):not(:empty)::before { content: "今日: "; color: var(--muted); }
+  #limitTable td:last-child { grid-column: 2; grid-row: 1 / span 3; align-self: center; }
+}

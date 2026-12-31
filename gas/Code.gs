@@ -15,7 +15,7 @@
  */
 
 // 画面の「バージョン情報」に表示されます
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const APP_VERSION_DATE = '2026-12-31';
 
 const LOG_HEADERS = [
@@ -90,6 +90,11 @@ function doPost(e) {
     if (body.action === 'setBilling') {
       checkPin_(body.pin);
       return json_(setBilling_(body.month, body.amount));
+    }
+    // 許可の管理（会員登録の許可リストと、サイトごとの1日の上限）
+    if (['getAccess', 'saveMember', 'deleteMember', 'saveLimit', 'deleteLimit'].indexOf(body.action) >= 0) {
+      checkPin_(body.pin);
+      return json_(accessAction_(body));
     }
 
     if (PropertiesService.getScriptProperties().getProperty('PROXY_REQUIRE_PIN') === 'true') {
@@ -269,6 +274,8 @@ function setup() {
   if (!ss) throw new Error('LOG_SPREADSHEET_ID を設定してください。');
   ensureLogSheet_(ss);
   addMissingPrices_(ss);
+  accessSheet_('members');
+  accessSheet_('limits');
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'checkAlerts') ScriptApp.deleteTrigger(t);
   });
@@ -513,6 +520,7 @@ function alertEmail_() {
 
 /** 1時間ごとに実行。1日の推定利用料が基準を超えたら知らせ、以後は2倍・4倍…になるたびに知らせます。 */
 function checkAlerts() {
+  notifyRequests_(); // 会員登録の申し込み
   const limit = alertLimit_();
   if (!(limit > 0)) return;
   const usage = getUsage_();
@@ -536,6 +544,175 @@ function checkAlerts() {
     'https://kenken6291.github.io/gemini-usage-logger/\n\n' +
     '※記録用コードを入れたサイトの分だけの集計です。');
   props.setProperty('ALERT_SENT', today + '|' + level);
+}
+
+/* ========== 許可の管理（会員登録の許可リストと、サイトごとの1日の上限） ==========
+ * 各サイトの GAS と同じ「site_members」「site_limits」シートを読み書きします。見出しと並びは変えないでください。
+ */
+const ACCESS_SHEETS = {
+  members: ['site_members', ['メールアドレス', '状態', '使えるサイト（空欄＝全部）', '名前', '申請したサイト', '申請日時', 'メモ']],
+  limits: ['site_limits', ['サイト名（*＝ほかの全サイト）', '1日の回数', '1日の金額（円）', 'メモ']],
+};
+const ACCESS_STATES = ['許可', '申請中', '拒否'];
+const ACCESS_DEFAULT_LIMITS = [
+  ['*', 300, 200, 'ほかのすべてのサイト'],
+  ['manga-video-pipeline', 500, 500, '長い動画を作るため多め'],
+  ['shosetsu-kobo', 500, 500, '長い小説を作るため多め'],
+  ['monogatari-kamishibai', 500, 500, '画像と音声を作るため多め'],
+  ['todolist', 50, 30, 'ログインなしで使えるため少なめ'],
+  ['tabi-shiori', 50, 30, 'ログインなしで使えるため少なめ'],
+  ['memo-memo', 50, 30, 'ログインなしで使えるため少なめ'],
+  ['rokaru-sozai', 50, 30, 'ログインなしで使えるため少なめ'],
+  ['tsume-shogi', 50, 30, 'ログインなしで使えるため少なめ'],
+];
+
+/** 画面からの操作。暗証番号の確認が済んでから呼ばれます。どの操作も、最新の一覧を返します。 */
+function accessAction_(body) {
+  // 家族・知人のメールアドレスを扱うため、短い暗証番号では使えないようにする
+  if (String(PropertiesService.getScriptProperties().getProperty('VIEW_PIN') || '').trim().length < 6) {
+    throw new Error('「許可の管理」を使うには、スクリプト プロパティ VIEW_PIN を6文字以上にしてください。');
+  }
+  const run = {
+    getAccess: function () {},
+    saveMember: accessSaveMember_,
+    deleteMember: accessDeleteMember_,
+    saveLimit: accessSaveLimit_,
+    deleteLimit: accessDeleteLimit_,
+  }[body.action];
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    run(body);
+    return getAccess_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function accessSheet_(kind) {
+  const ss = getLogSpreadsheet_();
+  if (!ss) throw new Error('LOG_SPREADSHEET_ID を設定してください。');
+  const def = ACCESS_SHEETS[kind];
+  let sheet = ss.getSheetByName(def[0]);
+  if (!sheet) {
+    sheet = ss.insertSheet(def[0]);
+    const rows = [def[1]].concat(kind === 'limits' ? ACCESS_DEFAULT_LIMITS : []);
+    sheet.getRange(1, 1, rows.length, def[1].length).setValues(rows);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function accessRows_(kind) {
+  const width = ACCESS_SHEETS[kind][1].length;
+  return accessSheet_(kind).getDataRange().getValues().slice(1).map(function (r, i) {
+    const row = r.slice(0, width);
+    while (row.length < width) row.push('');
+    return { no: i + 2, v: row };
+  }).filter(function (x) { return String(x.v[0]).trim() !== ''; });
+}
+
+function accessMail_(v) { return String(v === null || v === undefined ? '' : v).replace(/^'/, '').trim().toLowerCase(); }
+function accessSites_(v) {
+  return (Array.isArray(v) ? v : String(v === null || v === undefined ? '' : v).split(/[,、\s]+/))
+    .map(function (s) { return String(s).trim(); })
+    .filter(function (s, i, a) { return /^[A-Za-z0-9._-]{1,100}$/.test(s) && a.indexOf(s) === i; });
+}
+
+function getAccess_() {
+  return {
+    ok: true,
+    members: accessRows_('members').map(function (x) {
+      const r = x.v;
+      const state = String(r[1]).trim();
+      return {
+        email: accessMail_(r[0]),
+        state: state === '' ? '許可' : ACCESS_STATES.indexOf(state) >= 0 ? state : '拒否', // 各サイトの判定と同じ
+        sites: accessSites_(r[2]),
+        name: String(r[3]).replace(/^'/, ''),
+        asked: accessSites_(r[4]),
+        at: r[5] instanceof Date ? Utilities.formatDate(r[5], 'Asia/Tokyo', 'yyyy-MM-dd HH:mm') : String(r[5]),
+        memo: String(r[6]).replace(/^'/, ''),
+      };
+    }),
+    limits: accessRows_('limits').map(function (x) {
+      const num = function (v) { return String(v).trim() === '' || !(Number(v) >= 0) ? null : Number(v); };
+      return { site: String(x.v[0]).trim(), calls: num(x.v[1]), yen: num(x.v[2]), memo: String(x.v[3]).replace(/^'/, '') };
+    }),
+  };
+}
+
+/** 1人分を追加・更新します。同じメールアドレスの行が複数あれば1行にまとめます。 */
+function accessSaveMember_(b) {
+  const email = accessMail_(b.email);
+  if (email.length > 254 || !/^[^\s@,;<>"']+@[^\s@,;<>"']+\.[^\s@,;<>"']+$/.test(email)) throw new Error('メールアドレスの形式が正しくありません。');
+  if (ACCESS_STATES.indexOf(b.state) < 0) throw new Error('状態は「許可」「申請中」「拒否」から選んでください。');
+  const wanted = Array.isArray(b.sites) ? b.sites : [];
+  const sites = accessSites_(wanted);
+  // 空欄は「全サイト」の意味になるため、読み取れないサイト名を黙って捨てない
+  if (sites.length !== wanted.length) throw new Error('サイト名に使えない文字が含まれています。');
+
+  const same = accessRows_('members').filter(function (x) { return accessMail_(x.v[0]) === email; });
+  if (b.isNew === true && same.length) throw new Error('このメールアドレスは、すでに一覧にあります。');
+  const old = same.length ? same[0].v : ['', '', '', '', '', '', ''];
+  const text = function (v, before) { return safeCell_(v === undefined ? String(before).replace(/^'/, '') : String(v).trim().slice(0, 100)); };
+  const row = [safeCell_(email), b.state, sites.join(', '), text(b.name, old[3]), old[4],
+    old[5] || Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm'), text(b.memo, old[6])];
+  const sheet = accessSheet_('members');
+  if (!same.length) { sheet.appendRow(row); return; }
+  sheet.getRange(same[0].no, 1, 1, row.length).setValues([row]);
+  same.slice(1).reverse().forEach(function (x) { sheet.deleteRow(x.no); });
+}
+
+function accessDeleteMember_(b) {
+  const email = accessMail_(b.email);
+  const sheet = accessSheet_('members');
+  accessRows_('members').filter(function (x) { return accessMail_(x.v[0]) === email; }).reverse()
+    .forEach(function (x) { sheet.deleteRow(x.no); });
+}
+
+function accessSaveLimit_(b) {
+  const site = String(b.site || '').trim();
+  if (site !== '*' && !/^[A-Za-z0-9._-]{1,100}$/.test(site)) throw new Error('サイト名を、リポジトリ名で入力してください。');
+  const num = function (v, name) {
+    const n = Number(v);
+    if (v === '' || v === null || v === undefined || !isFinite(n) || n < 0 || n > 1000000) throw new Error(name + 'は、0以上の数字で入力してください。');
+    return n;
+  };
+  const row = [site, Math.floor(num(b.calls, '回数')), num(b.yen, '金額'), safeCell_(String(b.memo || '').trim().slice(0, 100))];
+  const sheet = accessSheet_('limits');
+  const same = accessRows_('limits').filter(function (x) { return String(x.v[0]).trim() === site; });
+  if (b.isNew === true && same.length) throw new Error('このサイトの上限は、すでにあります。');
+  if (same.length) sheet.getRange(same[0].no, 1, 1, row.length).setValues([row]);
+  else sheet.appendRow(row);
+}
+
+function accessDeleteLimit_(b) {
+  const site = String(b.site || '').trim();
+  if (site === '*') throw new Error('「ほかの全サイト」の上限は削除できません。');
+  const sheet = accessSheet_('limits');
+  accessRows_('limits').filter(function (x) { return String(x.v[0]).trim() === site; }).reverse()
+    .forEach(function (x) { sheet.deleteRow(x.no); });
+}
+
+/** 1時間ごとの見張り（checkAlerts）から呼ばれ、新しい登録の申し込みをメールで知らせます。 */
+function notifyRequests_() {
+  try {
+    const ss = getLogSpreadsheet_();
+    if (!ss || !ss.getSheetByName(ACCESS_SHEETS.members[0])) return;
+    const list = getAccess_().members.filter(function (m) { return m.state === '申請中'; });
+    const props = PropertiesService.getScriptProperties();
+    const seen = String(props.getProperty('ACCESS_NOTIFIED') || '');
+    const fresh = list.filter(function (m) { return m.at > seen; });
+    if (!fresh.length) return;
+    MailApp.sendEmail(alertEmail_(), '【Gemini検針票】会員登録の申し込みが' + fresh.length + '件あります',
+      fresh.slice(0, 20).map(function (m) { return '・' + (m.name || '（名前なし）') + '　' + m.email + '　' + m.asked.join(', '); }).join('\n') +
+      '\n\n「許可の管理」で、許可するか選んでください。\nhttps://kenken6291.github.io/gemini-usage-logger/#access\n\n' +
+      '許可したあと、本人にもう一度登録するよう伝えてください。');
+    props.setProperty('ACCESS_NOTIFIED', fresh.reduce(function (a, m) { return m.at > a ? m.at : a; }, seen));
+  } catch (e) {
+    console.warn('申し込みのお知らせに失敗: ' + ((e && e.message) || e));
+  }
 }
 
 function maskApiKey_(key) {
