@@ -4,6 +4,7 @@
 
   // 更新したら先頭に1件足す。先頭が現在のバージョンになる（index.html の ?v= も同じ番号にする）
   const VERSIONS = [
+    { v: "2.3.0", date: "2026-12-31", notes: ["「1日の動き（分単位）」を追加（1分〜1時間ごとのグラフと表、呼び出し1回ごとの一覧、CSV保存、自動更新）"] },
     { v: "2.2.0", date: "2026-12-31", notes: ["「増えた原因を調べる」を追加（サイト・処理・モデル別に、ふだんとの差を表示）", "1日の利用料が基準を超えたらメールでお知らせ", "Google の請求額との照合と、記録の設置状況を追加", "Gemini の新しい呼び出し方（interactions）の記録に対応"] },
     { v: "2.1.0", date: "2026-12-31", notes: ["バージョン情報と更新履歴を追加"] },
     { v: "2.0.0", date: "2026-12-31", notes: ["サイトごとの利用料の推移をグラフで表示", "暗証番号による閲覧制限を追加", "各サイト用の記録コードを作る「サイトを追加」画面を追加"] },
@@ -120,6 +121,8 @@
   let data = null;
   let demo = false;
   let slots = {}; // サイト名 → 色番号（期間や絞り込みを変えても色は変わらない）
+  let day = { date: "", calls: [] }; // 分単位で表示中の1日
+  let pick = null; // グラフで選んだ時間帯（何番目の区切りか）
   const DEMO_NOW = new Date("2026-12-31T12:00:00+09:00");
 
   const metric = () => $("fMetric").value;
@@ -184,6 +187,7 @@
       const d = await callGas({ action: "getUsage", pin });
       if (!d.ok || !d.rows) throw new Error("GAS が古いバージョンのままです。新しい Code.gs を貼り付け、新バージョンでデプロイしてください。");
       demo = false;
+      currentPin = pin; // 続けて分単位のデータを読むので、先に覚えておく
       setData(d);
       $("dashMsg").textContent = "";
       return true;
@@ -212,12 +216,14 @@
   });
   function toLogin() {
     data = null; demo = false;
+    day = { date: "", calls: [] }; pick = null;
+    $("dayDate").value = $("causeDay").value = "";
     $("dash").hidden = true; $("login").hidden = false;
     $("loginMsg").textContent = "";
   }
   $("logout").addEventListener("click", () => { store.clear(); currentPin = ""; toLogin(); });
   $("demoEnd").addEventListener("click", toLogin);
-  $("reload").addEventListener("click", () => (demo ? render() : load(currentPin)));
+  $("reload").addEventListener("click", () => { day = { date: "", calls: [] }; return demo ? render() : load(currentPin); });
   ["fRange", "fUnit", "fSite", "fMetric"].forEach((id) => $(id).addEventListener("change", render));
 
   /* ---------- 集計して描画 ---------- */
@@ -252,6 +258,7 @@
 
     renderTrend(rows, bs, unit, site);
     if (!$("causeDay").value) $("causeDay").value = peakDay();
+    if ($("dayDate").value && day.date === $("dayDate").value) renderDay(); else openDay($("dayDate").value || today());
     renderCause();
     renderBilling();
     renderCover();
@@ -357,19 +364,7 @@
       const parts = series.filter((s) => m.get(s) > 0);
       const g = svg("g", { class: "col", tabindex: totals[i] ? 0 : -1, role: "img", "aria-label": bucketName(b, unit) + " " + fmt(totals[i]) });
       g.append(svg("rect", { class: "hit", x: L + band * i, y: T, width: band, height: H - T - B }));
-      let acc = 0;
-      parts.forEach((s, k) => {
-        const y0 = y(acc), y1 = y(acc + m.get(s));
-        acc += m.get(s);
-        const gap = k ? 2 : 0; // 積み重ねの境目は地の色で2px空ける
-        const h = Math.max(0.5, y0 - y1 - gap);
-        const top = y0 - gap - h;
-        const r = k === parts.length - 1 ? Math.min(4, h, bw / 2) : 0;
-        g.append(svg("path", {
-          fill: "", style: "fill:" + color(s),
-          d: `M${x},${top + h}V${top + r}q0,${-r} ${r},${-r}h${bw - 2 * r}q${r},0 ${r},${r}V${top + h}z`,
-        }));
-      });
+      stack(g, parts, m, x, bw, y);
       if (i === peak && bs.length > 1) {
         const cx = Math.min(W - 34, Math.max(L + 30, x + bw / 2));
         g.append(svg("text", { x: cx, y: y(totals[i]) - 7, "text-anchor": "middle", style: "fill:var(--ink);font-weight:700" }, fmt(totals[i])));
@@ -385,7 +380,8 @@
         if (!best) return;
         $("causeDay").value = best[0];
         renderCause();
-        $("cause").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
+        openDay(best[0]);
+        $("day").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
       });
       const show = (e) => showTip(e, g, bucketName(b, unit), totals[i], series.slice().reverse().filter((s) => m.get(s) > 0).map((s) => [s, m.get(s)]));
       g.addEventListener("pointermove", show);
@@ -396,6 +392,23 @@
       root.append(g);
     });
     box.replaceChildren(root);
+  }
+
+  /* 1本分の積み上げ棒 */
+  function stack(g, parts, m, x, bw, y) {
+    let acc = 0;
+    parts.forEach((s, k) => {
+      const y0 = y(acc), y1 = y(acc + m.get(s));
+      acc += m.get(s);
+      const gap = k ? 2 : 0; // 積み重ねの境目は地の色で2px空ける
+      const h = Math.max(0.5, y0 - y1 - gap);
+      const top = y0 - gap - h;
+      const r = k === parts.length - 1 ? Math.min(4, h, bw / 2) : 0;
+      g.append(svg("path", {
+        style: "fill:" + color(s),
+        d: `M${x},${top + h}V${top + r}q0,${-r} ${r},${-r}h${bw - 2 * r}q${r},0 ${r},${r}V${top + h}z`,
+      }));
+    });
   }
 
   function showTip(e, target, title, total, list) {
@@ -411,6 +424,190 @@
   }
   function hideTip() { $("tip").hidden = true; }
   window.addEventListener("scroll", hideTip, { passive: true });
+
+  /* 1日の動き（分単位） */
+  const hhmm = (min) => String(Math.floor(min / 60)).padStart(2, "0") + ":" + String(min % 60).padStart(2, "0");
+  const minOf = (c) => Number(c.time.slice(0, 2)) * 60 + Number(c.time.slice(3, 5));
+  const stepMin = () => Number($("dayStep").value);
+  const slotName = (i) => (stepMin() === 1 ? hhmm(i) : hhmm(i * stepMin()) + "〜" + hhmm((i + 1) * stepMin()));
+
+  let dayReq = 0;
+  async function openDay(date, quiet) {
+    if (!date || !data) return;
+    const req = ++dayReq;
+    $("dayDate").value = date;
+    $("dayNext").disabled = date >= today();
+    if (!quiet) { pick = null; $("dayChart").style.opacity = 0.4; $("dayLead").textContent = "読み込み中…"; }
+    try {
+      const d = demo ? demoDay(date) : await callGas({ action: "getDay", pin: currentPin, date });
+      if (req !== dayReq || !data) return; // 待っている間に別の日へ移った
+      if (!d.calls) throw new Error("payload が指定");
+      day = d;
+      day.calls.forEach((c) => { c.calls = 1; });
+      $("dayMsg").textContent = "";
+      renderDay(quiet);
+    } catch (err) {
+      if (req !== dayReq) return;
+      if (!quiet) { day = { date: "", calls: [] }; $("dayLead").textContent = ""; $("dayChart").replaceChildren(); $("dayTables").hidden = true; $("dayLegend").replaceChildren(); }
+      $("dayMsg").textContent = /payload が指定/.test(err.message)
+        ? "分単位の表示には、新しい Code.gs が必要です。GAS を貼り替えて、新バージョンでデプロイしてください。" : err.message;
+    } finally { if (req === dayReq) $("dayChart").style.opacity = ""; }
+  }
+
+  function renderDay(keepScroll) {
+    if (!data || !day.date) return;
+    const only = $("fSite").value;
+    const calls = day.calls.filter((c) => !only || c.site === only);
+    const step = stepMin();
+    const box = $("dayChart");
+    const n = 1440 / step;
+    $("dayTables").hidden = !calls.length;
+    if (!calls.length) {
+      $("dayLead").textContent = jp(day.date) + "の記録はありません。";
+      $("dayLegend").replaceChildren();
+      box.replaceChildren();
+      return;
+    }
+
+    const slotsOf = Array.from({ length: n }, () => ({ by: new Map(), calls: [] }));
+    const present = new Set();
+    calls.forEach((c) => {
+      const s = only || (slots[c.site] ? c.site : OTHER);
+      const b = slotsOf[Math.floor(minOf(c) / step)];
+      b.by.set(s, (b.by.get(s) || 0) + val(c));
+      b.calls.push(c);
+      present.add(s);
+    });
+    const series = [...present].sort((a, b) => (slots[a] || 99) - (slots[b] || 99));
+    $("dayLegend").replaceChildren(...(series.length > 1 ? series.map((s) => el("span", {}, el("i", { class: "sw", style: "background:" + color(s) }), s)) : []));
+    const totals = slotsOf.map((b) => sum(b.calls, val));
+    const peak = totals.indexOf(Math.max(...totals));
+    $("dayLead").textContent = jp(day.date) + "は " + fmtNum(calls.length) + "回で " + fmt(sum(calls, (c) => c.usd * data.usdJpy), "jpy") +
+      "。いちばん多かったのは " + slotName(peak) + " の " + fmt(totals[peak]) + "（" + slotsOf[peak].calls.length + "回）です。" +
+      (day.total > day.calls.length ? "件数が多いため、新しい " + fmtNum(day.calls.length) + "件だけを表示しています。" : "");
+
+    drawDay(box, slotsOf, totals, series, peak, keepScroll);
+    renderDayTables(slotsOf, totals, series, calls);
+  }
+
+  // 目盛りは左に固定し、細かい間隔のときはグラフだけ横に動かす
+  function drawDay(box, list, totals, series, peak, keepScroll) {
+    const H = 280, T = 24, B = 26, n = list.length, step = stepMin();
+    const { max, step: tickStep } = niceMax(Math.max(...totals));
+    const ticks = [];
+    for (let i = 0; i * tickStep <= max + tickStep / 1e6; i++) ticks.push(i * tickStep);
+    const L = Math.max(...ticks.map((t) => fmtAxis(t, tickStep).length)) * 9 + 14;
+    const y = (v) => T + (H - T - B) * (1 - v / max);
+    const view = Math.max(200, box.clientWidth - L);
+    const W = Math.max(view, n * 6);
+    const band = W / n, bw = Math.min(24, Math.max(3, band * 0.7));
+
+    const axis = svg("svg", { width: L, height: H, "aria-hidden": "true" });
+    const root = svg("svg", { width: W, height: H, role: "group", "aria-label": jp(day.date) + "の時刻ごとのグラフ" });
+    ticks.forEach((t) => {
+      axis.append(svg("text", { x: L - 8, y: y(t) + 4, "text-anchor": "end" }, fmtAxis(t, tickStep)));
+      root.append(svg("line", { x1: 0, x2: W, y1: y(t), y2: y(t), class: t ? "grid-l" : "base" }));
+    });
+    const every = [10, 15, 30, 60, 120, 180, 240, 360].find((m) => (m / step) * band >= 52 && m % step === 0) || 360;
+    for (let m = 0; m < 1440; m += every) {
+      const x = (m / step) * band;
+      root.append(svg("line", { x1: x, x2: x, y1: H - B, y2: H - B + 5, class: "base" }),
+        svg("text", { x: x + (m ? 0 : 1), y: H - 6, "text-anchor": m ? "middle" : "start" }, hhmm(m)));
+    }
+    list.forEach((b, i) => {
+      if (!b.calls.length) return;
+      const x = band * i + (band - bw) / 2;
+      const g = svg("g", { class: "col" + (pick === i ? " on" : ""), tabindex: 0, role: "button", "aria-pressed": pick === i, "aria-label": slotName(i) + " " + fmt(totals[i]) + " " + b.calls.length + "回" });
+      // 棒が細くても押しやすいように、反応する幅を広げる
+      const hw = Math.max(band, 14);
+      g.append(svg("rect", { class: "hit", x: band * i + (band - hw) / 2, y: T, width: hw, height: H - T - B }));
+      stack(g, series.filter((s) => b.by.get(s) > 0), b.by, x, bw, y);
+      if (i === peak) {
+        const cx = Math.min(W - 34, Math.max(34, x + bw / 2));
+        g.append(svg("text", { x: cx, y: y(totals[i]) - 7, "text-anchor": "middle", style: "fill:var(--ink);font-weight:700" }, fmt(totals[i])));
+      }
+      const show = (e) => showTip(e, g, slotName(i) + "　" + b.calls.length + "回", totals[i], series.slice().reverse().filter((s) => b.by.get(s) > 0).map((s) => [s, b.by.get(s)]));
+      const choose = () => { pick = pick === i ? null : i; hideTip(); renderDay(true); };
+      g.addEventListener("pointermove", show);
+      g.addEventListener("focus", show);
+      g.addEventListener("pointerleave", hideTip);
+      g.addEventListener("blur", hideTip);
+      g.addEventListener("click", choose);
+      g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); } });
+      root.append(g);
+    });
+    const old = box.querySelector(".day-scroll");
+    const left = keepScroll && old ? old.scrollLeft : null;
+    const wrap = el("div", { class: "day-scroll", tabindex: W > view ? 0 : -1, role: "region", "aria-label": "横に動かせるグラフ" }, root);
+    wrap.addEventListener("scroll", hideTip, { passive: true });
+    box.replaceChildren(axis, wrap);
+    wrap.scrollLeft = left !== null ? left : band * peak - view / 2;
+  }
+
+  function renderDayTables(list, totals, series, calls) {
+    if (pick !== null && (!list[pick] || !list[pick].calls.length)) pick = null;
+    $("dayPick").hidden = pick === null;
+    if (pick !== null) $("dayPick").firstElementChild.textContent = slotName(pick) + " だけを表示しています。";
+
+    const names = [...group(calls, (c) => c.site)].sort((a, b) => b[1] - a[1]).map((x) => x[0]);
+    const act = list.map((b, i) => i).filter((i) => list[i].calls.length && (pick === null || pick === i)).reverse();
+    $("daySumTitle").textContent = $("dayStep").selectedOptions[0].text + "の合計（記録のある時間だけ）";
+    $("daySum").replaceChildren(
+      el("thead", {}, el("tr", {}, ...["時刻", "合計", "呼び出し", ...names].map((h, i) => el("th", { class: i ? "num" : "" }, h)))),
+      el("tbody", {}, ...act.map((i) => {
+        const by = group(list[i].calls, (c) => c.site);
+        return el("tr", {}, el("td", {}, slotName(i)), el("td", { class: "num" }, el("b", {}, fmt(totals[i]))),
+          el("td", { class: "num" }, list[i].calls.length + "回"), ...names.map((s) => el("td", { class: "num" }, by.has(s) ? fmt(by.get(s)) : "—")));
+      })));
+
+    const shown = (pick === null ? calls : list[pick].calls).slice().reverse();
+    const LIMIT = 300;
+    $("dayCallsTitle").textContent = "呼び出し1回ごとの一覧（" + (shown.length > LIMIT ? "新しい" + LIMIT + "件／全" + fmtNum(shown.length) + "件" : shown.length + "件") + "）";
+    $("dayCalls").replaceChildren(
+      el("thead", {}, el("tr", {}, ...["時刻", "サイト", "処理", "モデル", "利用料", "入力", "出力", "検索", "かかった時間", "結果"].map((h, i) => el("th", { class: i > 3 && i < 9 ? "num" : "" }, h)))),
+      el("tbody", {}, ...shown.slice(0, LIMIT).map((c) => {
+        const p = processName(c.process);
+        return el("tr", {}, el("td", {}, c.time),
+          el("td", {}, el("i", { class: "sw", style: "margin-right:8px;background:" + color(c.site) }), el("b", {}, c.site)),
+          el("td", { title: p.sub }, p.main), el("td", {}, c.model),
+          el("td", { class: "num" }, c.unpriced ? "単価未登録" : fmt(metric() === "usd" ? c.usd : c.usd * data.usdJpy, metric() === "usd" ? "usd" : "jpy")),
+          el("td", { class: "num" }, fmtNum(c.input)), el("td", { class: "num" }, fmtNum(c.output)),
+          el("td", { class: "num" }, c.searches ? c.searches + "回" : "—"),
+          el("td", { class: "num" }, fmtNum(c.ms / 1000, 1) + "秒"),
+          c.ok ? el("td", {}, "成功") : el("td", { class: "ng", title: c.message }, "失敗 " + (c.status || "")));
+      })));
+  }
+
+  $("dayDate").addEventListener("change", () => openDay($("dayDate").value));
+  $("dayPrev").addEventListener("click", () => openDay(addDays($("dayDate").value || today(), -1)));
+  $("dayNext").addEventListener("click", () => openDay(addDays($("dayDate").value || today(), 1)));
+  $("dayStep").addEventListener("change", () => { pick = null; renderDay(); });
+  $("dayClear").addEventListener("click", () => { pick = null; renderDay(true); });
+  setInterval(() => {
+    if ($("dayAuto").checked && data && !demo && !document.hidden && !$("p-dash").hidden && $("dayDate").value === today()) openDay(today(), true);
+  }, 60000);
+  $("dayCsv").addEventListener("click", () => {
+    const only = $("fSite").value;
+    const rows = day.calls.filter((c) => (!only || c.site === only) && (pick === null || Math.floor(minOf(c) / stepMin()) === pick));
+    saveCsv([["日付", "時刻", "サイト", "処理", "モデル", "利用料(円)", "入力トークン", "出力トークン", "検索回数", "処理時間(ミリ秒)", "結果", "エラー内容"],
+      ...rows.map((c) => [day.date, c.time, c.site, c.process, c.model, c.usd * data.usdJpy, c.input, c.output, c.searches, c.ms, c.ok ? "成功" : "失敗", c.message])], "gemini-calls-" + day.date);
+  });
+
+  function demoDay(date) {
+    const calls = [];
+    let seed = Number(date.replace(/-/g, "")) % 9973 + 1;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    data.rows.filter((r) => r.date === date).forEach((r) => {
+      const auto = r.process.startsWith("auto");
+      for (let i = 0; i < r.calls; i++) {
+        const m = auto ? 120 + i * 7 : Math.floor(480 + rnd() * 780);
+        calls.push({ time: hhmm(m % 1440) + ":" + String(Math.floor(rnd() * 60)).padStart(2, "0"), site: r.site, model: r.model, process: r.process, ok: true, status: 200, message: "",
+          ms: 1500 + rnd() * 6000, searches: 0, input: Math.round(r.input / r.calls), output: Math.round(r.output / r.calls), usd: r.usd / r.calls, unpriced: false });
+      }
+    });
+    calls.sort((a, b) => a.time.localeCompare(b.time));
+    return { ok: true, date, total: calls.length, calls };
+  }
 
   /* 増えた原因 */
   // 直近14日で、いちばん利用料が高かった日
@@ -611,18 +808,18 @@
         el("td", { class: "num" }, p(r.input)), el("td", { class: "num" }, p(r.cached)), el("td", { class: "num" }, p(r.output)), el("td", {}, r.note)))));
   }
 
-  $("csv").addEventListener("click", () => {
-    if (!view) return;
+  function saveCsv(lines, name) {
     const q = (v) => {
-      let s = String(typeof v === "number" ? Math.round(v * 1e6) / 1e6 : v);
-      if (typeof v === "string" && /^[=+\-@]/.test(s)) s = "'" + s;
-      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      let t = String(typeof v === "number" ? Math.round(v * 1e6) / 1e6 : v);
+      if (typeof v === "string" && /^[=+\-@]/.test(t)) t = "'" + t;
+      return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
     };
-    const csv = "\ufeff" + [view.head, ...view.lines].map((l) => l.map(q).join(",")).join("\r\n");
-    const a = el("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: (demo ? "sample-" : "") + "gemini-usage-" + today() + ".csv" });
+    const csv = "\ufeff" + lines.map((l) => l.map(q).join(",")).join("\r\n");
+    const a = el("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: (demo ? "sample-" : "") + name + ".csv" });
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  });
+  }
+  $("csv").addEventListener("click", () => { if (view) saveCsv([view.head, ...view.lines], "gemini-usage-" + today()); });
 
   let timer;
   let lastW = innerWidth;

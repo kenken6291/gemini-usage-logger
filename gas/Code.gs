@@ -15,7 +15,7 @@
  */
 
 // 画面の「バージョン情報」に表示されます
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 const APP_VERSION_DATE = '2026-12-31';
 
 const LOG_HEADERS = [
@@ -82,6 +82,10 @@ function doPost(e) {
     if (body.action === 'getUsage') {
       checkPin_(body.pin);
       return json_(getUsage_());
+    }
+    if (body.action === 'getDay') {
+      checkPin_(body.pin);
+      return json_(getDay_(body.date));
     }
     if (body.action === 'setBilling') {
       checkPin_(body.pin);
@@ -352,29 +356,22 @@ function findPrice_(prices, model, date) {
   return null;
 }
 
-/** 記録シート全体を「日 × サイト × モデル」にまとめて返します。 */
-function getUsage_() {
-  const ss = getLogSpreadsheet_();
-  if (!ss) throw new Error('LOG_SPREADSHEET_ID を設定してください。');
+/** 記録シートを1行ずつ読み、金額を計算して callback に渡します。 */
+function eachCall_(ss, prices, callback) {
   const tz = ss.getSpreadsheetTimeZone();
-  const prices = readPrices_(ss);
   const values = ensureLogSheet_(ss).getDataRange().getValues().slice(1);
   const n = function (v) { return Number(v) || 0; };
-  const groups = {};
-  const errors = [];
   const priceCache = {};
 
   values.forEach(function (r) {
     if (!r[0]) return;
     const time = r[0] instanceof Date
-      ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd HH:mm')
-      : String(r[0]).replace(/\//g, '-').slice(0, 16);
+      ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd HH:mm:ss')
+      : String(r[0]).replace(/\//g, '-').slice(0, 19);
     const date = time.slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
 
-    const site = String(r[1] || '（名前なし）').trim();
     const model = String(r[3] || '（不明）').trim();
-    const ok = r[5] === 'OK';
     const prompt = n(r[6]);
     const candidates = n(r[7]);
     const total = n(r[8]);
@@ -393,24 +390,64 @@ function getUsage_() {
       priceCache[pk] = findPrice_(prices, r[16], date) || findPrice_(prices, model, date);
     }
     const p = priceCache[pk];
-    const usd = p
-      ? (plainIn * p.input + audioIn * p.audioIn + cached * p.cached + textOut * p.output + imageOut * p.imageOut) / 1e6
-      : 0;
+    const ok = r[5] === 'OK';
+    callback({
+      date: date,
+      time: time.slice(11),
+      site: String(r[1] || '（名前なし）').trim(),
+      model: model,
+      process: String(r[18] || ''),
+      ok: ok,
+      status: r[4],
+      message: ok ? '' : String(r[11] || '').slice(0, 200),
+      ms: n(r[9]),
+      searches: n(r[19]),
+      input: prompt + toolInput,
+      output: candidates + thoughts,
+      usd: p
+        ? (plainIn * p.input + audioIn * p.audioIn + cached * p.cached + textOut * p.output + imageOut * p.imageOut) / 1e6
+        : 0,
+      unpriced: !p && total > 0,
+    });
+  });
+}
 
-    const process = String(r[18] || '');
-    const key = JSON.stringify([date, site, model, process]);
+/** 指定した1日の呼び出しを1回ずつ返します（分単位の表示用）。 */
+function getDay_(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) throw new Error('日付の形式が正しくありません。');
+  const ss = getLogSpreadsheet_();
+  if (!ss) throw new Error('LOG_SPREADSHEET_ID を設定してください。');
+  const MAX = 5000;
+  const calls = [];
+  eachCall_(ss, readPrices_(ss), function (c) {
+    if (c.date === date) calls.push(c);
+  });
+  calls.sort(function (a, b) { return a.time < b.time ? -1 : a.time > b.time ? 1 : 0; });
+  return { ok: true, date: date, total: calls.length, calls: calls.slice(-MAX) };
+}
+
+/** 記録シート全体を「日 × サイト × モデル × 処理」にまとめて返します。 */
+function getUsage_() {
+  const ss = getLogSpreadsheet_();
+  if (!ss) throw new Error('LOG_SPREADSHEET_ID を設定してください。');
+  const prices = readPrices_(ss);
+  const groups = {};
+  const errors = [];
+
+  eachCall_(ss, prices, function (c) {
+    const key = JSON.stringify([c.date, c.site, c.model, c.process]);
     const g = groups[key] || (groups[key] = {
-      date: date, site: site, model: model, process: process, calls: 0, searches: 0, errors: 0, input: 0, output: 0, usd: 0, unpriced: 0,
+      date: c.date, site: c.site, model: c.model, process: c.process,
+      calls: 0, searches: 0, errors: 0, input: 0, output: 0, usd: 0, unpriced: 0,
     });
     g.calls += 1;
-    g.searches += n(r[19]);
-    if (!ok) g.errors += 1;
-    g.input += prompt + toolInput;
-    g.output += candidates + thoughts;
-    g.usd += usd;
-    if (!p && total > 0) g.unpriced += 1;
-
-    if (!ok) errors.push({ time: time, site: site, model: model, status: r[4], message: String(r[11] || '').slice(0, 200) });
+    g.searches += c.searches;
+    if (!c.ok) g.errors += 1;
+    g.input += c.input;
+    g.output += c.output;
+    g.usd += c.usd;
+    if (c.unpriced) g.unpriced += 1;
+    if (!c.ok) errors.push({ time: c.date + ' ' + c.time.slice(0, 5), site: c.site, model: c.model, status: c.status, message: c.message });
   });
 
   return {

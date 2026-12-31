@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex" />
   <title>Gemini 検針票｜サイト別の利用料</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2314524a'/><path d='M8 23v-6M14 23V9M20 23v-9M26 23V12' stroke='white' stroke-width='3.4' stroke-linecap='round'/></svg>" />
-  <link rel="stylesheet" href="./style.css?v=2.2.0" />
+  <link rel="stylesheet" href="./style.css?v=2.3.0" />
 </head>
 <body>
   <header class="top">
@@ -87,12 +87,46 @@
           <div id="trend" class="chart"></div>
         </section>
 
+        <section class="card" id="day">
+          <div class="card-head"><h2>1日の動き（分単位）</h2><div class="legend" id="dayLegend"></div></div>
+          <div class="filters day-filters">
+            <label>日付
+              <span class="day-nav">
+                <button type="button" class="ghost" id="dayPrev" aria-label="前の日">‹</button>
+                <input type="date" id="dayDate" />
+                <button type="button" class="ghost" id="dayNext" aria-label="次の日">›</button>
+              </span>
+            </label>
+            <label>間隔
+              <select id="dayStep">
+                <option value="1">1分ごと</option>
+                <option value="5" selected>5分ごと</option>
+                <option value="10">10分ごと</option>
+                <option value="15">15分ごと</option>
+                <option value="30">30分ごと</option>
+                <option value="60">1時間ごと</option>
+              </select>
+            </label>
+            <label class="check auto"><input type="checkbox" id="dayAuto" /> 1分ごとに自動更新</label>
+          </div>
+          <p id="dayLead" aria-live="polite"></p>
+          <p id="dayMsg" class="msg ng" role="alert"></p>
+          <div id="dayChart" class="chart day-chart"></div>
+          <div id="dayTables" hidden>
+            <p id="dayPick" class="notice" hidden><span></span> <button type="button" class="link" id="dayClear">1日全体に戻す</button></p>
+            <h3 id="daySumTitle"></h3>
+            <div class="scroll tall"><table id="daySum"></table></div>
+            <div class="card-head day-calls"><h3 id="dayCallsTitle"></h3><button type="button" class="ghost" id="dayCsv">CSVで保存</button></div>
+            <div class="scroll tall"><table id="dayCalls"></table></div>
+          </div>
+        </section>
+
         <section class="card" id="cause">
           <div class="card-head"><h2>増えた原因を調べる</h2>
             <label class="inline">調べる日 <input type="date" id="causeDay" /></label></div>
           <p id="causeLead"></p>
           <div class="scroll"><table id="causeTable"></table></div>
-          <p class="muted">グラフの棒を押しても日を選べます。「ふだん」は、その前の14日間の1日平均です。</p>
+          <p class="muted">日ごとのグラフの棒を押しても日を選べます。「ふだん」は、その前の14日間の1日平均です。</p>
         </section>
 
         <section class="card">
@@ -206,8 +240,8 @@
   </footer>
 
   <div id="tip" class="tip" hidden></div>
-  <script src="./config.js?v=2.2.0"></script>
-  <script src="./sites.js?v=2.2.0"></script>
-  <script src="./app.js?v=2.2.0"></script>
+  <script src="./config.js?v=2.3.0"></script>
+  <script src="./sites.js?v=2.3.0"></script>
+  <script src="./app.js?v=2.3.0"></script>
 </body>
 </html>

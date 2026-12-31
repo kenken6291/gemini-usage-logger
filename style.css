@@ -153,3 +153,21 @@ pre { margin: 12px 0 0; padding: 14px; background: var(--bg); border-radius: 8px
 .bill label { font-size: .875rem; color: var(--muted); }
 .wrapcell { white-space: normal; min-width: 14em; }
 .col { cursor: pointer; }
+
+/* 1日の動き（分単位） */
+h3 { font-size: 1rem; margin: 18px 0 0; }
+.day-filters { margin-bottom: 10px; }
+.day-filters > label:first-child { flex: 0 1 280px; }
+.day-nav { display: flex; gap: 6px; }
+.day-nav input { color: var(--ink); font-size: 1rem; }
+.day-nav .ghost { padding: 4px 14px; font-size: 1.25rem; line-height: 1; }
+.filters .auto { flex: none; margin: 0; min-height: 44px; display: flex; align-items: center; gap: 8px; font-size: 1rem; color: var(--ink); }
+#dayLead { margin: 0 0 8px; }
+.day-chart { display: flex; }
+.day-chart > svg { flex: none; }
+.day-scroll { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.day-scroll svg { overflow: hidden; }
+.col.on .hit { fill: var(--ink); fill-opacity: .12; }
+.day-calls { align-items: center; margin: 18px 0 0; } .day-calls h3 { margin: 0; }
+#dayPick { margin: 14px 0 0; }
+@media (max-width: 760px) { .day-filters > label:first-child, .filters .auto { grid-column: 1 / -1; } }
