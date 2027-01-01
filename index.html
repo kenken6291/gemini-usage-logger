@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex" />
   <title>Gemini 検針票｜サイト別の利用料</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2314524a'/><path d='M8 23v-6M14 23V9M20 23v-9M26 23V12' stroke='white' stroke-width='3.4' stroke-linecap='round'/></svg>" />
-  <link rel="stylesheet" href="./style.css?v=2.4.0" />
+  <link rel="stylesheet" href="./style.css?v=2.7.0" />
 </head>
 <body>
   <header class="top">
@@ -200,7 +200,7 @@
             <button type="button" class="ghost" id="accessReload">更新</button>
           </div>
           <div class="scroll"><table id="memberTable"></table></div>
-          <p class="muted">ここで決めるのは「新しく登録できるか」です。拒否や削除をしても、すでに登録済みの会員は止まりません。止めるときは、各サイトの会員シートで操作してください。</p>
+          <p class="muted">申し込んだ人を許可すると、仮パスワードが自動で発行され、本人にメールが届きます。ここで決めるのは「新しく登録できるか」です。拒否や削除をしても、すでに登録済みの会員は止まりません。止めるときは、各サイトの会員シートで操作してください。</p>
         </section>
         <section class="card">
           <div class="card-head"><h2>サイトごとの1日の上限</h2><button type="button" class="ghost" id="addLimit">サイト別に追加</button></div>
@@ -296,6 +296,11 @@
       </fieldset>
       <label class="field" for="mMemo">メモ</label>
       <input id="mMemo" type="text" autocomplete="off" maxlength="100" />
+      <div id="mGuide">
+        <p class="field">仮パスワードの案内</p>
+        <p class="muted">届いていないと言われたときに使います。登録済みの人には、再発行の方法をメールします。</p>
+        <div id="mGuideList"></div>
+      </div>
       <p id="mMsg" class="msg ng" role="alert"></p>
       <div class="dlg-acts">
         <button type="submit" class="primary" id="mSave">保存</button>
@@ -326,8 +331,8 @@
   </dialog>
 
   <div id="tip" class="tip" hidden></div>
-  <script src="./config.js?v=2.4.0"></script>
-  <script src="./sites.js?v=2.4.0"></script>
-  <script src="./app.js?v=2.4.0"></script>
+  <script src="./config.js?v=2.7.0"></script>
+  <script src="./sites.js?v=2.7.0"></script>
+  <script src="./app.js?v=2.7.0"></script>
 </body>
 </html>
