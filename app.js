@@ -4,6 +4,7 @@
 
   // 更新したら先頭に1件足す。先頭が現在のバージョンになる（index.html の ?v= も同じ番号にする）
   const VERSIONS = [
+    { v: "2.7.0", date: "2027-01-01", notes: ["会員登録の申し込みを LINE でお知らせ"] },
     { v: "2.6.0", date: "2027-01-01", notes: ["GitHub を更新すると、GAS にも自動で反映されるように変更"] },
     { v: "2.5.0", date: "2027-01-01", notes: ["許可すると、止まっていた仮パスワードを自動で発行", "申し込んだ人に「許可待ち」をメールでお知らせ（最大5分後）", "仮パスワードの案内の送り直し"] },
     { v: "2.4.0", date: "2026-12-31", notes: ["「許可の管理」を追加（会員登録の申し込みの許可・拒否、許可する人の一覧、使えるサイトの指定）", "サイトごとの1日の上限を画面から変更", "新しい申し込みをメールでお知らせ"] },
@@ -936,6 +937,7 @@
   function renderAccess() {
     renderBadge();
     if (!access) return;
+    $("lineState").textContent = access.lineReady ? "LINE：設定済み" : "LINE：まだ設定されていません（メールだけ届きます）";
     const wait = access.members.filter((m) => m.state === "申請中").sort((a, b) => b.at.localeCompare(a.at));
     $("waitCard").hidden = !wait.length;
     $("waitLead").textContent = wait.length + "件";
@@ -1001,6 +1003,20 @@
 
   const allSites = () => [...new Set([...(window.GEMINI_SITES || []).map((s) => s.name), ...(access ? access.members.flatMap((m) => m.sites.concat(m.asked)) : [])])]
     .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+
+  /* LINE への通知 */
+  $("lineTest").addEventListener("click", async () => {
+    const msg = $("lineMsg");
+    $("lineTest").disabled = true;
+    msg.className = "msg"; msg.textContent = "送っています…";
+    try {
+      access = await accessCall({ action: "testLine" });
+      renderAccess();
+      msg.className = "msg ok";
+      msg.textContent = demo ? "サンプル表示中なので、実際には送っていません。" : "送りました。LINE に届かないときは、公式アカウントを友だちに追加しているか、ブロックしていないか確認してください。";
+    } catch (err) { msg.className = "msg ng"; msg.textContent = err.message; }
+    finally { $("lineTest").disabled = false; }
+  });
 
   /* 人の追加・変更 */
   function openMember(m) {

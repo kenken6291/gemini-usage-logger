@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex" />
   <title>Gemini 検針票｜サイト別の利用料</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2314524a'/><path d='M8 23v-6M14 23V9M20 23v-9M26 23V12' stroke='white' stroke-width='3.4' stroke-linecap='round'/></svg>" />
-  <link rel="stylesheet" href="./style.css?v=2.6.0" />
+  <link rel="stylesheet" href="./style.css?v=2.7.0" />
 </head>
 <body>
   <header class="top">
@@ -207,6 +207,12 @@
           <div class="scroll"><table id="limitTable"></table></div>
           <p class="muted">回数か金額のどちらかに達すると、そのサイトは翌日の0時まで Gemini を止めます。0 にすると完全に止まります。許可制のコードに貼り替えたサイトだけに効きます。</p>
         </section>
+        <section class="card">
+          <div class="card-head"><h2>申し込みの通知</h2><button type="button" class="ghost" id="lineTest">LINE に試しに送る</button></div>
+          <p id="lineState"></p>
+          <p id="lineMsg" class="msg" role="status"></p>
+          <p class="muted">新しい申し込みがあると、最大5分で LINE とメールに届きます。LINE の設定は、README の「LINE への通知」にあります。</p>
+        </section>
       </div>
     </section>
 
@@ -331,8 +337,8 @@
   </dialog>
 
   <div id="tip" class="tip" hidden></div>
-  <script src="./config.js?v=2.6.0"></script>
-  <script src="./sites.js?v=2.6.0"></script>
-  <script src="./app.js?v=2.6.0"></script>
+  <script src="./config.js?v=2.7.0"></script>
+  <script src="./sites.js?v=2.7.0"></script>
+  <script src="./app.js?v=2.7.0"></script>
 </body>
 </html>
