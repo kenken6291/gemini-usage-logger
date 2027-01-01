@@ -15,7 +15,7 @@
  */
 
 // 画面の「バージョン情報」に表示されます
-const APP_VERSION = '2.7.0';
+const APP_VERSION = '2.7.1';
 const APP_VERSION_DATE = '2026-12-31';
 
 const LOG_HEADERS = [
@@ -95,7 +95,7 @@ function doPost(e) {
       return json_(setBilling_(body.month, body.amount));
     }
     // 許可の管理（会員登録の許可リストと、サイトごとの1日の上限）
-    if (['getAccess', 'saveMember', 'deleteMember', 'saveLimit', 'deleteLimit', 'resendGuide'].indexOf(body.action) >= 0) {
+    if (['getAccess', 'saveMember', 'deleteMember', 'saveLimit', 'deleteLimit', 'resendGuide', 'dismissSite'].indexOf(body.action) >= 0) {
       checkPin_(body.pin);
       return json_(accessAction_(body));
     }
@@ -596,6 +596,7 @@ function accessAction_(body) {
     saveLimit: accessSaveLimit_,
     deleteLimit: accessDeleteLimit_,
     resendGuide: function () {},
+    dismissSite: accessDismissSite_,
   }[body.action];
   let jobs = [];
   let access = null;
@@ -704,6 +705,15 @@ function accessDeleteMember_(b) {
     .forEach(function (x) { sheet.deleteRow(x.no); });
 }
 
+/** 許可済みの人の、追加の申し込みを見送る（申し込みの記録から、そのサイトだけ消す） */
+function accessDismissSite_(b) {
+  const email = accessMail_(b.email);
+  const sheet = accessSheet_('members');
+  accessRows_('members').filter(function (x) { return accessMail_(x.v[0]) === email; }).forEach(function (x) {
+    sheet.getRange(x.no, 5).setValue(accessSites_(x.v[4]).filter(function (s) { return s !== b.site; }).join(', '));
+  });
+}
+
 function accessSaveLimit_(b) {
   const site = String(b.site || '').trim();
   if (site !== '*' && !/^[A-Za-z0-9._-]{1,100}$/.test(site)) throw new Error('サイト名を、リポジトリ名で入力してください。');
@@ -738,8 +748,7 @@ function notifyRequests_() {
     const keys = [];
     const fresh = [];
     getAccess_().members.forEach(function (m) {
-      if (m.state !== '申請中') return;
-      const sites = m.asked.filter(function (s) {
+      const sites = waitingSites_(m).filter(function (s) {
         const key = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, m.email + '|' + s)).slice(0, 10);
         keys.push(key);
         return seen.indexOf(key) < 0;
@@ -896,6 +905,12 @@ function readRegisterReply_(text) {
   return { state: 'failed', error: err.trim().slice(0, 120) };
 }
 
+/** 許可を待っているサイト。許可済みの人が、許可していない別のサイトに申し込んだ分も含む */
+function waitingSites_(m) {
+  if (m.state === '拒否') return [];
+  return m.asked.filter(function (s) { return !memberCanUse_(m, s); });
+}
+
 function memberCanUse_(m, site) { return m.state === '許可' && (!m.sites.length || m.sites.indexOf(site) >= 0); }
 
 /** まだ案内していない申し込みを取り出し、二重に送らないよう先に印を付ける（ロック中に呼ぶこと） */
@@ -971,14 +986,15 @@ function sendReceipts_() {
   let count = sent[0] === today ? Number(sent[1]) || 0 : 0;
   const sheet = accessSheet_('members');
   getAccess_().members.forEach(function (m) {
-    if (m.state !== '申請中' || m.receipt || !m.asked.length || count >= MAX_RECEIPT_MAILS_PER_DAY) return;
+    const waiting = waitingSites_(m);
+    if (m.receipt || !waiting.length || count >= MAX_RECEIPT_MAILS_PER_DAY) return;
     sheet.getRange(m.row, 9).setValue(today);
     count++;
     props.setProperty('RECEIPT_MAILS', today + '|' + count);
-    const title = m.asked.map(siteTitle_).join('」「');
+    const title = waiting.map(siteTitle_).join('」「');
     try {
       MailApp.sendEmail({
-        to: m.email, name: siteTitle_(m.asked[0]), subject: '【' + siteTitle_(m.asked[0]) + '】会員登録の申し込みを受け付けました（許可待ち）',
+        to: m.email, name: siteTitle_(waiting[0]), subject: '【' + siteTitle_(waiting[0]) + '】会員登録の申し込みを受け付けました（許可待ち）',
         body: ['「' + title + '」への会員登録の申し込みを受け付けました。', '', '今の状態： 許可待ち', '',
           'このサイトの会員登録は、管理者の許可が必要です。', '許可されると、ログインの方法をメールでお知らせします。それまでお待ちください。',
           'もう一度登録したり、仮パスワードを再発行したりする必要はありません。', '', '※ お心当たりがない場合は、このメールを破棄してください。'].join('\n'),

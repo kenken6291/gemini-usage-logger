@@ -4,6 +4,7 @@
 
   // 更新したら先頭に1件足す。先頭が現在のバージョンになる（index.html の ?v= も同じ番号にする）
   const VERSIONS = [
+    { v: "2.7.1", date: "2027-01-02", notes: ["許可済みの人が別のサイトに申し込んだとき、通知が届かず画面にも出なかった不具合を修正"] },
     { v: "2.7.0", date: "2027-01-01", notes: ["同じ人が別のサイトにも申し込んだときも、メールでお知らせ"] },
     { v: "2.6.0", date: "2027-01-01", notes: ["GitHub を更新すると、GAS にも自動で反映されるように変更"] },
     { v: "2.5.0", date: "2027-01-01", notes: ["許可すると、止まっていた仮パスワードを自動で発行", "申し込んだ人に「許可待ち」をメールでお知らせ（最大5分後）", "仮パスワードの案内の送り直し"] },
@@ -927,8 +928,11 @@
     return r.site + "：本人に「もう一度登録してください」とメールしました。" + (r.error ? "（自動で発行できなかった理由：" + r.error + "）" : "");
   }
 
+  // 許可を待っているサイト（許可済みの人が、許可していない別のサイトに申し込んだ分も含む）
+  const waitingSites = (m) => (m.state === "拒否" ? [] : m.state === "申請中" ? m.asked : m.sites.length ? m.asked.filter((s) => !m.sites.includes(s)) : []);
+
   function renderBadge() {
-    const n = access ? access.members.filter((m) => m.state === "申請中").length : 0;
+    const n = access ? access.members.filter((m) => m.state === "申請中" || waitingSites(m).length).length : 0;
     $("accessBadge").hidden = !n;
     $("accessBadge").textContent = n;
     $("accessBadge").setAttribute("aria-label", "申請中 " + n + "件");
@@ -937,25 +941,26 @@
   function renderAccess() {
     renderBadge();
     if (!access) return;
-    const wait = access.members.filter((m) => m.state === "申請中").sort((a, b) => b.at.localeCompare(a.at));
+    const wait = access.members.filter((m) => waitingSites(m).length || m.state === "申請中").sort((a, b) => b.at.localeCompare(a.at));
     $("waitCard").hidden = !wait.length;
     $("waitLead").textContent = wait.length + "件";
     $("waitList").replaceChildren(...wait.map((m) => {
-      const act = (label, cls, state, sites) => {
-        const b = el("button", { type: "button", class: cls, onclick: async () => {
-          const err = await saveAccess({ action: "saveMember", email: m.email, name: m.name, memo: m.memo, state, sites },
-            state === "許可" ? (m.name || m.email) + " さんを許可しました。" : m.email + " を拒否しました。", [...row.querySelectorAll("button")]);
-          if (err) sayAccess(err);
-        } }, label);
-        return b;
-      };
+      const extra = m.state === "許可"; // 許可済みの人が、別のサイトにも申し込んだ
+      const sites = waitingSites(m);
+      const who = m.name || m.email;
+      const act = (label, cls, body, done) => el("button", { type: "button", class: cls, onclick: async () => {
+        const err = await saveAccess({ email: m.email, ...body }, done, [...row.querySelectorAll("button")]);
+        if (err) sayAccess(err);
+      } }, label);
+      const save = (state, list) => ({ action: "saveMember", name: m.name, memo: m.memo, state, sites: list });
       const row = el("div", { class: "wait" },
         el("div", { class: "who" }, el("b", {}, m.name || "（名前なし）"), el("div", {}, m.email),
-          el("div", { class: "muted" }, (siteText(m.asked) === "全サイト" ? "" : siteText(m.asked) + " に申し込み　") + m.at)),
+          el("div", { class: "muted" }, (sites.length ? sites.join("、") + (extra ? " にも申し込み（" + m.sites.join("、") + " は許可済み）" : " に申し込み　") : "") + (extra ? "" : m.at))),
         el("div", { class: "acts" },
-          act("全サイトで許可", "primary", "許可", []),
-          m.asked.length ? act("申し込んだサイトだけ許可", "ghost", "許可", m.asked) : null,
-          act("拒否", "ghost", "拒否", m.sites)));
+          act("全サイトで許可", extra ? "ghost" : "primary", save("許可", []), who + " さんを許可しました。"),
+          sites.length ? act(extra ? "このサイトも許可" : "申し込んだサイトだけ許可", extra ? "primary" : "ghost", save("許可", extra ? m.sites.concat(sites) : sites), who + " さんを許可しました。") : null,
+          extra ? act("見送る", "ghost", { action: "dismissSite", site: sites[0] }, sites[0] + " への申し込みを見送りました。")
+            : act("拒否", "ghost", save("拒否", m.sites), m.email + " を拒否しました。")));
       return row;
     }));
 
@@ -1127,6 +1132,7 @@
       results = todo.map((site) => ({ site, state: "sent", mailed: true }));
     }
     if (b.action === "resendGuide") results = [{ site: b.site, state: "already", mailed: true }];
+    if (b.action === "dismissSite") { const m = demoStore.members.find((x) => x.email === b.email); m.asked = m.asked.filter((x) => x !== b.site); }
     if (b.action === "deleteMember") demoStore.members = demoStore.members.filter((m) => m.email !== b.email);
     if (b.action === "saveLimit") put(demoStore.limits, "site", { site: b.site, calls: b.calls, yen: b.yen, memo: b.memo });
     if (b.action === "deleteLimit") demoStore.limits = demoStore.limits.filter((l) => l.site !== b.site);
