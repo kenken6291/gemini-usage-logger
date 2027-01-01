@@ -42,6 +42,23 @@ GitHub Pages で公開している各サイトの Gemini 利用量を1つの Goo
 | `ALERT_EMAIL` | | 知らせる宛先。省略時は GAS を実行しているアカウント |
 | `PROXY_REQUIRE_PIN` | おすすめ | `true` にすると、この GAS 経由の Gemini 呼び出しに暗証番号が必要になる。未設定だと、公開されている URL を知った人が自分のキーで Gemini を呼び出せる。ほかのサイトがこの URL を直接使っている場合は、そのサイトが止まるので注意 |
 
+## GAS への自動反映
+
+`main` の `gas/Code.gs` が変わると、GitHub Actions（`.github/workflows/deploy-gas.yml`）が Apps Script の本体を置き換え、同じ URL のまま新しいバージョンを公開します。
+
+Settings → Secrets and variables → Actions に、次の1つを登録すると動きます。登録するまでは何もしません。
+
+| 名前 | 内容 |
+| --- | --- |
+| `CLASPRC_JSON` | PC で `npx @google/clasp login` をしたあとにできる `.clasprc.json` の中身すべて |
+
+- `.clasprc.json` は、自分の Apps Script 全体を書き換えられる鍵です。リポジトリに置いたり、人に渡したりしないでください。
+- 反映先は `deploy-gas.yml` の `GAS_SCRIPT_ID`（スクリプト ID）と `config.js` の URL です。
+- 先に https://script.google.com/home/usersettings で Google Apps Script API をオンにします。
+- 結果は「Actions」タブに出ます。「Run workflow」で、いつでもやり直せます。
+- `setup` は、反映後1時間以内に自動で行われます。新しい権限が必要な変更のときだけ、編集画面で `setup` を1回実行してください。
+- 1つの Apps Script に残せるバージョンの数には上限があります。足りなくなったら、編集画面の「プロジェクトの履歴」で古いものを消します。
+
 ## バージョン情報
 
 画面の一番下に、画面と GAS のバージョン、更新履歴が出ます。更新するときは次の3か所を直します。
@@ -60,7 +77,10 @@ GitHub Pages で公開している各サイトの Gemini 利用量を1つの Goo
 
 - `VIEW_PIN` が6文字未満だと使えません（家族・知人のメールアドレスを扱うため）。
 - 拒否や削除をしても、すでに登録済みの会員は止まりません。
-- 新しい申し込みは、1時間ごとの見張り（`checkAlerts`）がメールで知らせます。宛先は `ALERT_EMAIL` です。
+- 5分ごとの見張り（`checkRequests`）が、申し込んだ人に「許可待ち」、管理者（`ALERT_EMAIL`）に「申し込みあり」をメールします。
+- 許可すると、申し込み先のサイトに登録の続きを送り、仮パスワードを発行します。シートで直接「許可」にした場合も、最大5分で発行します。
+- 登録時に地域や性別などの入力が要るサイト（`Code.gs` の `REGISTER_MANUAL`）と、自動発行に失敗したときは、本人に再登録をメールで案内します。
+- サイトの GAS の URL を変えたときは、`Code.gs` の `REGISTER_SITES` も直します。新しいサイトも1行足します（なければ再登録の案内になります）。
 - 上限の変更は、各サイトに最大5分で反映されます。
 - `#access` を付けて開くと、この画面が最初に出ます。
 

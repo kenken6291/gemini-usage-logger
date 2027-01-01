@@ -15,7 +15,7 @@
  */
 
 // 画面の「バージョン情報」に表示されます
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.6.0';
 const APP_VERSION_DATE = '2026-12-31';
 
 const LOG_HEADERS = [
@@ -78,6 +78,9 @@ function doPost(e) {
     const raw = (e && e.postData && e.postData.contents) || '{}';
     const body = JSON.parse(raw);
 
+    // GitHub からの自動反映が、新しい版になったか確かめるために使う
+    if (body.action === 'getVersion') return json_({ ok: true, version: APP_VERSION });
+
     // ダッシュボード用の集計を返す（暗証番号が必要）
     if (body.action === 'getUsage') {
       checkPin_(body.pin);
@@ -92,7 +95,7 @@ function doPost(e) {
       return json_(setBilling_(body.month, body.amount));
     }
     // 許可の管理（会員登録の許可リストと、サイトごとの1日の上限）
-    if (['getAccess', 'saveMember', 'deleteMember', 'saveLimit', 'deleteLimit'].indexOf(body.action) >= 0) {
+    if (['getAccess', 'saveMember', 'deleteMember', 'saveLimit', 'deleteLimit', 'resendGuide'].indexOf(body.action) >= 0) {
       checkPin_(body.pin);
       return json_(accessAction_(body));
     }
@@ -277,13 +280,26 @@ function setup() {
   accessSheet_('members');
   accessSheet_('limits');
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'checkAlerts') ScriptApp.deleteTrigger(t);
+    if (['checkAlerts', 'checkRequests'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('checkAlerts').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('checkRequests').timeBased().everyMinutes(5).create();
   Logger.log('急増のお知らせ: 1日 ' + alertLimit_() + '円を超えたら ' + (alertEmail_() || '（宛先不明。ALERT_EMAIL を設定してください）') + ' へメール');
+  PropertiesService.getScriptProperties().setProperty('SETUP_VERSION', APP_VERSION);
   const pin = PropertiesService.getScriptProperties().getProperty('VIEW_PIN');
   Logger.log('準備できました: ' + ss.getUrl());
   Logger.log(pin ? 'VIEW_PIN: 設定済み' : '⚠ スクリプト プロパティ VIEW_PIN（暗証番号）を設定してください');
+}
+
+/** 版が変わっていたら setup を自動で行う（1時間ごとの見張りから呼ばれる。自動反映のあと、手で実行しなくて済むように） */
+function autoSetup_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('SETUP_VERSION') === APP_VERSION) return;
+  try {
+    setup();
+  } catch (e) {
+    console.warn('自動の setup に失敗しました。編集画面で setup を1回実行してください: ' + ((e && e.message) || e));
+  }
 }
 
 /** 「=」などで始まる文字列が数式として実行されるのを防ぎます。 */
@@ -520,7 +536,8 @@ function alertEmail_() {
 
 /** 1時間ごとに実行。1日の推定利用料が基準を超えたら知らせ、以後は2倍・4倍…になるたびに知らせます。 */
 function checkAlerts() {
-  notifyRequests_(); // 会員登録の申し込み
+  autoSetup_();
+  checkRequests(); // 会員登録の申し込み
   const limit = alertLimit_();
   if (!(limit > 0)) return;
   const usage = getUsage_();
@@ -550,7 +567,7 @@ function checkAlerts() {
  * 各サイトの GAS と同じ「site_members」「site_limits」シートを読み書きします。見出しと並びは変えないでください。
  */
 const ACCESS_SHEETS = {
-  members: ['site_members', ['メールアドレス', '状態', '使えるサイト（空欄＝全部）', '名前', '申請したサイト', '申請日時', 'メモ']],
+  members: ['site_members', ['メールアドレス', '状態', '使えるサイト（空欄＝全部）', '名前', '申請したサイト', '申請日時', 'メモ', '仮パスワードの案内済み', '許可待ちの連絡日']],
   limits: ['site_limits', ['サイト名（*＝ほかの全サイト）', '1日の回数', '1日の金額（円）', 'メモ']],
 };
 const ACCESS_STATES = ['許可', '申請中', '拒否'];
@@ -578,15 +595,26 @@ function accessAction_(body) {
     deleteMember: accessDeleteMember_,
     saveLimit: accessSaveLimit_,
     deleteLimit: accessDeleteLimit_,
+    resendGuide: function () {},
   }[body.action];
+  let jobs = [];
+  let access = null;
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
     run(body);
-    return getAccess_();
+    if (body.action === 'saveMember') jobs = takeIssueJobs_(accessMail_(body.email), 10);
+    access = getAccess_();
+    if (body.action === 'resendGuide') {
+      const m = access.members.filter(function (x) { return x.email === accessMail_(body.email); })[0];
+      if (!m || m.asked.indexOf(body.site) < 0 || !memberCanUse_(m, body.site)) throw new Error('許可されていないか、申し込みのないサイトです。');
+      jobs = [{ email: m.email, name: m.name, site: body.site, again: true }];
+    }
   } finally {
     lock.releaseLock();
   }
+  if (jobs.length) access.results = issueAccounts_(jobs); // サイトとのやりとりは時間がかかるので、ロックの外で行う
+  return access;
 }
 
 function accessSheet_(kind) {
@@ -599,6 +627,8 @@ function accessSheet_(kind) {
     const rows = [def[1]].concat(kind === 'limits' ? ACCESS_DEFAULT_LIMITS : []);
     sheet.getRange(1, 1, rows.length, def[1].length).setValues(rows);
     sheet.setFrozenRows(1);
+  } else if (kind === 'members' && String(sheet.getRange(1, 8).getValue()) === '') {
+    sheet.getRange(1, 8, 1, 2).setValues([def[1].slice(7)]); // 以前の版で作ったシートに列を足す
   }
   return sheet;
 }
@@ -626,6 +656,7 @@ function getAccess_() {
       const r = x.v;
       const state = String(r[1]).trim();
       return {
+        row: x.no,
         email: accessMail_(r[0]),
         state: state === '' ? '許可' : ACCESS_STATES.indexOf(state) >= 0 ? state : '拒否', // 各サイトの判定と同じ
         sites: accessSites_(r[2]),
@@ -633,6 +664,8 @@ function getAccess_() {
         asked: accessSites_(r[4]),
         at: r[5] instanceof Date ? Utilities.formatDate(r[5], 'Asia/Tokyo', 'yyyy-MM-dd HH:mm') : String(r[5]),
         memo: String(r[6]).replace(/^'/, ''),
+        issued: accessSites_(r[7]),
+        receipt: String(r[8]) !== '',
       };
     }),
     limits: accessRows_('limits').map(function (x) {
@@ -654,10 +687,10 @@ function accessSaveMember_(b) {
 
   const same = accessRows_('members').filter(function (x) { return accessMail_(x.v[0]) === email; });
   if (b.isNew === true && same.length) throw new Error('このメールアドレスは、すでに一覧にあります。');
-  const old = same.length ? same[0].v : ['', '', '', '', '', '', ''];
+  const old = same.length ? same[0].v : ['', '', '', '', '', '', '', '', ''];
   const text = function (v, before) { return safeCell_(v === undefined ? String(before).replace(/^'/, '') : String(v).trim().slice(0, 100)); };
   const row = [safeCell_(email), b.state, sites.join(', '), text(b.name, old[3]), old[4],
-    old[5] || Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm'), text(b.memo, old[6])];
+    old[5] || Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm'), text(b.memo, old[6]), old[7], old[8]];
   const sheet = accessSheet_('members');
   if (!same.length) { sheet.appendRow(row); return; }
   sheet.getRange(same[0].no, 1, 1, row.length).setValues([row]);
@@ -695,7 +728,7 @@ function accessDeleteLimit_(b) {
     .forEach(function (x) { sheet.deleteRow(x.no); });
 }
 
-/** 1時間ごとの見張り（checkAlerts）から呼ばれ、新しい登録の申し込みをメールで知らせます。 */
+/** 見張り（checkRequests）から呼ばれ、新しい登録の申し込みをメールで知らせます。 */
 function notifyRequests_() {
   try {
     const ss = getLogSpreadsheet_();
@@ -708,11 +741,252 @@ function notifyRequests_() {
     MailApp.sendEmail(alertEmail_(), '【Gemini検針票】会員登録の申し込みが' + fresh.length + '件あります',
       fresh.slice(0, 20).map(function (m) { return '・' + (m.name || '（名前なし）') + '　' + m.email + '　' + m.asked.join(', '); }).join('\n') +
       '\n\n「許可の管理」で、許可するか選んでください。\nhttps://kenken6291.github.io/gemini-usage-logger/#access\n\n' +
-      '許可したあと、本人にもう一度登録するよう伝えてください。');
+      '許可すると、本人に仮パスワードが届きます。');
     props.setProperty('ACCESS_NOTIFIED', fresh.reduce(function (a, m) { return m.at > a ? m.at : a; }, seen));
   } catch (e) {
     console.warn('申し込みのお知らせに失敗: ' + ((e && e.message) || e));
   }
+}
+
+/* ========== 許可したら、止めていた登録の続きを行う ==========
+ * 許可された人の登録を、申し込み先のサイトの GAS にもう一度送ります。サイト側がいつもどおり会員を作り、仮パスワードを送ります。
+ * 登録時に地域や性別などの入力が要るサイト（REGISTER_MANUAL）では、代わりに「許可されました。もう一度登録してください」とメールします。
+ * サイトの GAS の URL を変えたときは、ここも直してください。[表示名, デプロイID]
+ */
+const REGISTER_SITES = {
+  '10y-nikki': ['10年日記', 'AKfycbyYqcZEW76V7JyHqoF8NdZh_7prmEMu0mZjwgYpa4SeCAIbOQd7sP38W639VXKM0oEJmg'],
+  'ano-basho-flight': ['あの場所は今 イーグル隊長の空中散歩', 'AKfycbx8EiFChsysjJAe9kHTF1kHJdcjKnsTRWrn2XgeEKpvC8CP0YUcmO_qhRuS3zkQTPbN'],
+  'anokoro-timemachine': ['あの頃の流行タイムマシン', 'AKfycbyf4urr3Hb0skv4iRSOa6NH78HTicl_Zv381RnFkV-qIoJymfwEPLgugT6L6PjrpKed'],
+  'ashiato-cho': ['あしあと帳', 'AKfycbyrPkFgwJUoHEdlZF1oYJO-qeWaacN7n1DjupTAcw_58sUBxqKHlFLljFTHDNfrDDeC'],
+  'ball-kanseito': ['ボール管制塔～タスク管理', 'AKfycbwRtwC8UG6W3MoMJggg0iBrUm0cefnffG9Ynyu-wrUjsbzturdanPJ-zlJwZJvkpqdvRQ'],
+  'bunshin-presence': ['ぶんしんプレゼンス', 'AKfycbxFZ-rEfbstBGCbtrr-2LVPb5ZYxDzWZzxmUyKIKbkJCNLAx4dKquH3s3nmu1SWNv-V'],
+  'camp-shiori': ['キャンプしおり', 'AKfycbyC6YHYRwtdgtwCYcvQrFm8IHrM5EnZSI2p88dOzJefbVF4sYHWr-IkEChTfwFrLb6lNQ'],
+  'cd-dubbing': ['CDダビング工房', 'AKfycbxd9mMHlW0UBtRhC_jhjwpfA1-JcBir3stTx3qj737GqMKppCm1ylkuIGouzwrFKtL7pQ'],
+  'cycling-community': ['サイクリングコミュニティ', 'AKfycbzqy5bUZIUtJm-9KMEOGzbNl66rbTVZe0hm9HEBvo765PP07JVDdTaU-l6gqVn4pz3d'],
+  'eagle-captain': ['鷲の目紀行', 'AKfycbyg4n9zdoiuM1p0iCEb4t4KPjRfovJjeMAyZgHD_ClOcDyUsCBlaLbIIjKsjoCoziplTQ'],
+  'eagle-genchi-flight': ['現地集合フライト', 'AKfycbx0Anh2ZMYHW55hnCc69PsYDh86iYNPfPAIePWvzjrY8uQ42HeNnRo9nRIH7q_tQpCPGg'],
+  'eikaiwa-time-attack': ['Speak in 3', 'AKfycbwaIg_BJ5AP_rAwYknfQY69pyssjs90YAohZMo8daOjtNQzE1IH6PY-gKGrGYSSS0619Q'],
+  'fudan-style': ['FUDAN, パーソナルスタイリストAI', 'AKfycbzOgu1bApG9tSIylfsxJjEc1ykIx8irvlhYrCU87tT7xCOAfQz5oJ0ZlaUd4MYBPq4'],
+  'gokinjo-marche': ['ご近所マルシェ＆助け合い広場', 'AKfycbyDviAtNzjO87jh3SaYXfT12RIBCSFgLm6kojO-fPuxyV98RTvReMkXJktywLyaD-0'],
+  'hitofude-tetsutabi': ['ひとふで鉄旅～JR完乗コレクション', 'AKfycbz5ZwX4ZmWX9UYqt4WYGWiHmhBchMH6I2q6FymwAcEzNFSjymFzUlEqoVWxoMixgBOZ'],
+  'hitorigoto': ['ひとりごと', 'AKfycbxmEwPmE7Cyk3dbbqFeulaX1oJl75OmfQXubFzOOctnq9MsyckyngFs49oQeZwqp3ICVA'],
+  'hyakusen-tabi': ['百選たびノート', 'AKfycbyzpfG7EDzgsoAquJeibBlrv6XUaJryiCCFszYn4EXfsBlWiYbywCPPOPrk4OsUmw2b8A'],
+  'ichigyo-sutori': ['一行ストーリー', 'AKfycbySlecFda1krWLUGBrVXGuMuCeh-ZtWgMqLnmazowpf3GP-QwKSNPzsM7UqKPrsQ35F'],
+  'ima-coco': ['今CoCo（いまココ）', 'AKfycbxxQSPk7DVxkqxCOg-7ptiq7kYNumIdaHkaRwnPsbxf7Tv8diDNPvlFXrtepWp2gKb5qw'],
+  'jun-kissa': ['純喫茶・レストラン巡りログ', 'AKfycbxTguHL6mPn5FaD1qvXWz8sgHg-oOrPbhPG48sCqZLDD9M7I65OhDUCR9Mqi5c10XI8'],
+  'kagami-ai': ['かがみAI ～ヘア＆メイク試着室', 'AKfycbybkQgdG4a9qMdUOg3421jSmaAvYSN5zJ6dzBVybL86WwK6aiCNweBRnB7AH-HaO8Xa'],
+  'kaijo-kurabe': ['会場さがし', 'AKfycbzZwBHsLsDFW39fCvXl4qJ63y97Bc85Ial_7pRDu_fZByUEbdoNOrAc6BEs_ECl8Hrs'],
+  'koe-iro-map': ['こえいろマップ～マッチングサイト', 'AKfycbxOIQTyUYkIOZu7LqfUeMjJKEQp6uIhjex-b6IqnxoysEi5MtzODnxI_x4c8DGMY7mr'],
+  'kumap': ['くまっぷ', 'AKfycbzEd1fkXCCS8uIB3Tlxk1XFlERGClWko7CFgTu9jweEDT2QEgGouCS_UHRuQ0rVh6_x7w'],
+  'kurashi-mitooshi': ['住まいとくらし みとおし帳', 'AKfycbxzU4v4zR7InXYURgPRTlqkgQf_uTU-m1l2W3aG0vCvA_lKrmNo5rC08JCuuYSjtuGBvw'],
+  'kyou-no-ikku': ['今日の一句', 'AKfycbxPTJFL_55aP8x52OPGN7f9iBc8BlZuRZePa6aol1VVEzw0flJgBnPJ5rfGO7TqGnl1pg'],
+  'maboroshi-photo': ['まぼろしフォト', 'AKfycbzFZ4kwCPUHJNy5NceV70XHM6p6JYBC4PsKTfl2Cz7tOQu0QiRYoEgM3o_KWM0qhwh9fA'],
+  'machi-akari': ['まちあかり', 'AKfycbwiND8Gl1dlmpuNuGoY1gYN6-UMyKcqMPqnaqv9tXU-vrY4wcHG0pEwL1Bb9DsjMybs'],
+  'machi-arena': ['まちアリーナ～リアルに遊ぶ', 'AKfycbx6lmMss5gvFhLayveESPPL3Ead0Thlnft86CNFo1Y7cKLibYQQ94i3IGWtlBNebwCYiQ'],
+  'machi-machi': ['machi-machi', 'AKfycbwwuTWJmr2pGDZiomThNFEXkMxTKMvvrXWfetFSJOfqdc77eD4SNZzlXFXm-ONhsu1eiA'],
+  'machi-no-kataribu': ['街の語り部', 'AKfycbzcwCWpaRIEPHL0PbaXb8vcJVzhEUEGz4LhM_G2iSW-DYsXQBYe5rng-rh79WK2cUcfOw'],
+  'madobe': ['まどべ', 'AKfycbwjYc4KFNTjEqkgi6Vxjhn3WFtmOBQ3kuEniJMDgWhNa87wwABx7r_afPS7D7MZuX6Hfw'],
+  'memo-memo': ['音声メモ＆コミュニティ', 'AKfycbyRCbTgREW2bVq5YklHZkA5ZDu-EwlanNZ5AxWB9_gdTyDBie4w8QRX2Bx1g-f4ND6CLg'],
+  'minna-radio': ['NEON WAVE RADIO', 'AKfycbw_aR-6dDuVc0mjwSHuHzynUnNM27i1CqOy2ayHE_VEpCIb1sYNQGndBLf9yQM4zu65'],
+  'monogatari-kamishibai': ['ものがたり紙芝居', 'AKfycbzTR2q7J2LvuCwxuRWqfpZnywuVK8d1huRa_HAiCQV8NKXJ8zBMpu94EMolseVg6g27Vg'],
+  'moyamoya-memo': ['もやもやメモ', 'AKfycbz9tERkbw8Jm31kclu0scSYszmCDPPmhqAFtaK5ylZXpRhv6wnq7jKVXq0plGzCihSO'],
+  'my-yoyaku': ['マイ予約サイト', 'AKfycbyLOpyCq5ofL7Qz6OsugXhDBp6IdXm3pvBdt1vL_bpN6mLwVF7dctPd1kEyBafTTFjI'],
+  'nagara-kiki': ['ながら聴き', 'AKfycbwfuR-m17cQY-i27U12rLRMjZMEz2roXuF8gMBxzdm9H_VyqBJMuvtLYa6LmN70WoNihw'],
+  'nekonarabe': ['ねこならべ', 'AKfycbw_TvouKo-t0UXyHv5-iAGmQOLOBgVgITNgaKGqXGOr4Jk1SIdRhJezHeBpfENaXTPaMg'],
+  'nenkin-ikou-sim': ['再雇用〜65歳〜年金受給 移行シミュレーター', 'AKfycbyq9jhK2V9WAUTQCWgz4JoZNboweySndK71GDl71VU8qonHpO36arI8mifrlzmTgokq_g'],
+  'nokori-mono2': ['のこりものレシピ', 'AKfycbxns2T5Ic1C5EGkW33jKfPR4j258w572kTaIFqm_0BTnobtze8Hbnkl_7l1R17kcnWS'],
+  'obsidian-daily-poster': ['Obsidian Daily Poster', 'AKfycby89KUiJBfEt1yW_BrOqRKhSRhg06y2HFjV9ZPbf5Vp7y8fxiNZsvtjlz3D8V3ohhhf'],
+  'obsidian-shoko-ai': ['Obsidian書庫AI', 'AKfycbxOzDYqkR27g1MI2SJexm4EtpIHnGKUoKdyQM71C3ok16-IYDIun5QzBConJTxbHynknQ'],
+  'obsidian_send': ['健二保管庫', 'AKfycbwf9ROswJQ3oawIBtCWJc71CKbgJE1bZ04uDe85lCLVzR40x8xz4Lk4d15FVL-PuFel'],
+  'omiai-keiko': ['お見合い稽古', 'AKfycbwomPEDEZONIYfzld5GqEYBL0O3-37txQSTf9spMe810yBzTpTddiV030yEYRzRnZLr'],
+  'omoide-fusen': ['おもいで付箋ボード', 'AKfycbzw5OeeBDuEbNiJPPCTYs6cfewKZdWUt334vDL1PP6_syo34C_PP1wgkiFgd6fS0lM7'],
+  'oto-dashi': ['おとだし工房', 'AKfycbxAieT7zUnzvdLi8e3X02htmJGvbPG7vXmPbYpCyieFpku2Ku6KOcbtlCkW7zvoQ6IM'],
+  'otsunagi': ['おとつなぎ', 'AKfycbwfBfHSXA-TaYAoGwf7gQdCj3dfpoxLXdx2_HzvrrGuRjiMOHF5TbQ5InhpqLrthq8G'],
+  'pdf-jpeg-studio': ['PDF⇔JPEG スタジオ', 'AKfycbxo2ZgmkdelNJDGbKLOblND0t7VZS6b4tabxzIcmjRAmym0U4oOrlp67vOtePGh5V3M'],
+  'pet-translator': ['ペット会話通訳アプリ', ''],
+  'receipt-kakeibo': ['レシート家計簿', 'AKfycbzJmO3WWtFMzSEMQupzHG-5jUGSKBrtI3q5vXYVLOLPwjZuMd0HcZBLjBNeo4ovArmV'],
+  'rokaru-sozai': ['ご当地スーパー・銘菓発掘図鑑', 'AKfycbzzfcuSts3MG5UmPCRUuzbyRiUj54sM-MQZ2dMNIddfQuSwOFycU1TJNObMDfuu6A7zoA'],
+  'RV_navi': ['RV_navi', 'AKfycbwC0JRLwjPg5eFxn5cpkQxmOhDBa_XAF0ustWcHZEAn1shhRfG7bWLBH34zZFDx0G-QHg'],
+  'sekai-tsunagu-radio': ['せかいつなぐラジオ', 'AKfycbyvP5aMvll0-0wVq6qzE1ydyxN8DMqaBEIQcLd9cUR8H00_Gauo9zDVDZL88HAXWMg3'],
+  'sekai-zatsudan': ['せかいザツダン', 'AKfycbzJsxz9ijdr_TVye-cnCotW3SK3S3DZuMwHiQKh7JKocWnOKaWCv3yPbsyiLxXu29M09g'],
+  'shachu-haku': ['くるま旅マップ', 'AKfycbyKm4WC6C-EXBpe-DBji5zPcWfMuZiVovTZPV3L346Hh5wBIwpL7aa1WWEiyZQ0JMHplg'],
+  'shokutaku-cho': ['食卓帳', 'AKfycbzHLbZzMjTqCuLsTp6QJWdGETWzJ7XNcI87VBA9anlFp-rziCQH4XosWBNo9j2sX80qyg'],
+  'shorin': ['書林', 'AKfycbxzKPYIV6kF2ezgrikubnMAva1nmvljhJW8JBbD9-3RO1BqW3j5OmHQA7sz8kYfLAjePg'],
+  'shosetsu-kobo': ['小説工房', 'AKfycby3gKyCAAxRgER4b2KEAs8Rz4DSsMIr_YrgARgyui4GlaUbuvH7XlgYdhq0aXu5fuSmEw'],
+  'solo-camp-meetup': ['ソロキャン集合', 'AKfycbzD85h4lvlg6D0OJOBfNVY66BvE0TaEsVXv2qX16bgCwc4ownyJYcdveT1_xwphPE1X'],
+  'sorakusa-tanken': ['そらくさ探検帳', 'AKfycbwW7D59A_-6WVMh_DdZgFWUaKVJG5-tP7i_XDvxB9QurmD0P7vooKR39ssZlTqI0uez'],
+  'souzoku-mitooshi': ['相続みとおし帳', 'AKfycbzHSRvHnnZRk1v89K5luRt0QAe38U58COuoHvkmsh5GUW3pQjZk5xvhhGEIn3rXrUot'],
+  'sumai-souba': ['すまいの相場帳', 'AKfycbwUDep7vWpPKclYPH59MFUFFB1uBTDVjpqOLSVK3zYpTzXKml0kkm-pahjQAb8eUK6A'],
+  'tabearuki-map': ['たべある記マップ', 'AKfycbzGFXQhYjoAD9I0l_W1NlHAHjY1qOkCe1IMcTwmdQvJ7wONjl-C0JfINsqxoRYg60Po'],
+  'tabi-shiori': ['旅のしおり', 'AKfycbytvsBAjAc52PybFKsZze-nPh-BCYJJmDkSadJpNwrlYTjygx2nLhB_COxLGCkDpi3S'],
+  'tabimakura': ['旅枕', 'AKfycbxp_8--PHgph4rMn1BfJrq0gX18S7G_mPqYXgNoOd8t2Ns1qhO7k1vs2u163qUrm-Ss'],
+  'tetsudo-no-tabi': ['鉄道の旅', 'AKfycbxB2s5ApH74AAhCNDOh4fxVSwlJQX4nxc1hp1En4blXMTHlBvzIUnhC4ZPokXg7Icsx1w'],
+  'todolist': ['音声＊画像入力TODOリスト', 'AKfycbzl-5q6tn7__OZ4kYoyM2TEmndG-sFpsumsyMZ_YzgFz0O8vbI5fQH8CcZqE-fcjPLN'],
+  'toukaido-53': ['仮想東海道五十三次ラリー', 'AKfycbxJ91FYovJzNgUg9xvPN0Yco_508bxmtQFcR9VE4NsRkklihm2GxbjtwfTlGDmqoySzLw'],
+  'trend-rashinban': ['トレンド羅針盤', 'AKfycbyI75JG3_t7mSS2sr4CWU9DuoTIyg4tHXitIPwMUVXg2IEMeV9pj7Ry2sOUZFMMSqyn2Q'],
+  'tsudoiba': ['つどいば', 'AKfycbz5FWRTKXqN2dzwcAScoVgSI6Ip1w1ChB1G0hSyMo5b2ksMApB9ufHSwvjreV-QhGE6'],
+  'tsuri-camp-map': ['潮よみ釣りキャンプ帳', 'AKfycbzvJv4AowERv6KBdnocCCAFUbB4jddE5x9LGAKkaWYrUPsZtr6J2kf4rK4aYBCsz7l_ig'],
+  'utage-karaoke': ['UTAGE', 'AKfycbwy8-ITYcLQwuVMZ21TiujniwlaQvNiZRSjwjZ-p8TgloTVea-3kR_WlFBrjPxzHouH'],
+  'virtual-hiroba': ['Virtual Hiroba', 'AKfycbzl3KtAUBwK9FTWQklyDZBrZ2A4hgsIYLdBoFf8cVMgcdQiitg9k2h7RfjK2Pb3EmZi7w'],
+  'wadachi-log': ['わだちログ', 'AKfycbwXbfaUtU6Vf8cwjY0z7GpMz8U5HTz6XqUjTjEQfFGxF01BMjYEMOio0kzrGl2CCbSn_Q'],
+  'warikan-roulette': ['ワリカン・ルーレット', 'AKfycbwClA6NbxwJYbEzoNm8HVlg-aj7q3WnjQLtgugl3LQXGSdfsYPPcfvGcq6ix6PijZ0t'],
+  'yamamichi-navi': ['やまみちナビ', 'AKfycbz6kEa1yq5mWUIp6LLH3o7dCh-YKXFNfxddb6ySORFAOMKvQh3Qrl8B2q4FWjkxs5Ez'],
+  'yokatta-koto': ['今日の良かったこと', 'AKfycbwvYfwcOJLXMHeiI803_rWUsyVDgvJJWJViNn0_t7bEBxjZ-vE_YNz3UXlt_t8pa52H'],
+  'yose-gaki': ['ありがとうボード', 'AKfycbyVeOFhvn-lqHo3AgmJhlhPgHHgLl0AEV3JtNFd4El2iXSmTY4y0_sXmftVL_Y5UiVAyw'],
+  'yotei-hyo': ['予定表管理サイト', 'AKfycbywgza4WCrQaQZ3xROLlZN9-NwDFxQygi3T-G27nwB2cGkNMbXu_uBHlG2UxApKpJT6'],
+  'yotei-share': ['タスクスケジューラ', 'AKfycbz51kPgC200O13koB8NMga5E1dAJ7AuulBX_6LORgKfmElC7r38TI2N_8By9EIuFmaGew'],
+  'yoyaku-kanri': ['ReserveHub', 'AKfycbyHEXDFabdlHF0T9d4TkamZtJ-kx6w0aAyxgwXn4XnA3ndruwPXAtqrlwJUd8UOiApr'],
+  'yoyaku-matome': ['予約まとめ帳', 'AKfycbz6oHWHMvakZTyhbEAEQSxENb9_eIB31WPeR9ntGp3MjrRGPtB1efHicOOcM9lBgqYZ'],
+  'yuru-tsuna': ['ゆるつな', 'AKfycbyJIK74W42IjCbjSqOjvdksAIij0slhWIzDcpR0h7laAmOpWFB40V6VrROC2463r01A3A'],
+};
+const REGISTER_MANUAL = ['gokinjo-marche', 'omiai-keiko', 'machi-no-kataribu', 'yuru-tsuna', 'sekai-zatsudan', 'obsidian-daily-poster', 'pet-translator'];
+const MAX_RECEIPT_MAILS_PER_DAY = 20; // 「許可待ち」メールの1日の最大通数（いたずらで他人に大量送信されるのを防ぐ）
+
+/** サイトごとの登録内容。同意は、申し込みの画面で本人がチェックした項目です。 */
+function registerBody_(site, email, name) {
+  const all = {};
+  ('notice caution cautions disclaimer selfResponsibility selfResp self ownRisk selfResolution copyright betweenParties parties ' +
+    'partiesResolve disputes dispute trouble terms rights privacy risk responsibility location').split(' ').forEach(function (k) { all[k] = true; });
+  const onlyTrue = ['RV_navi', 'minna-radio', 'my-yoyaku', 'nagara-kiki', 'hitofude-tetsutabi', 'yoyaku-matome', 'ima-coco'].indexOf(site) >= 0;
+  const b = {
+    email: email, nickname: name, nick: name, name: name, userName: name, username: name, display_name: name, displayName: name,
+    agree: onlyTrue ? true : all, agreements: all, consents: all, agreed: true,
+    agreeTerms: true, agreedTerms: true, agreeSelf: true, agreeDisclaimer: true, agreeRights: true,
+  };
+  if (site === 'nagara-kiki') b.termsVersion = '2026-11-07';
+  if (site === 'ima-coco') b.agreements = ['notice', 'disclaimer', 'self', 'parties'];
+  if (site === 'tsuri-camp-map') b.agreed = [1, 2, 3, 4, 5, 6];
+  if (site === 'cd-dubbing') b.agreed = all;
+  // サイトによって受け取り方が違うため、同じ内容を入れ子でも渡す
+  const copy = JSON.parse(JSON.stringify(b));
+  b.params = copy; b.data = copy; b.payload = copy;
+  b.action = { shorin: 'auth.register', 'memo-memo': 'signup', 'shokutaku-cho': 'signup' }[site] || 'register';
+  if (site === 'shokutaku-cho') b.type = 'signup';
+  return b;
+}
+
+/** サイトからの返事を読み取る → { state: 'sent' | 'already' | 'failed', password, error } */
+function readRegisterReply_(text) {
+  let d;
+  try { d = JSON.parse(text); } catch (e) { return { state: 'failed', error: 'サイトの GAS から正しい返事がありませんでした' }; }
+  const inner = d.data && typeof d.data === 'object' ? d.data : {};
+  const err = d.error && typeof d.error === 'object' ? [d.error.code, d.error.message].filter(Boolean).join(' ') : [d.error, d.code, d.message].filter(Boolean).join(' ');
+  const ok = d.ok === true || d.success === true || d.status === 'ok' || d.status === 'success' || d.result === 'success';
+  if (ok) {
+    const byMail = d.mailed === true || d.mailSent === true || inner.mailed === true || inner.mailSent === true;
+    const shown = /仮パスワード[:： ]+([\x21-\x7e]{6,40})(?:\s|$)/.exec(String(d.message || ''));
+    return { state: 'sent', password: byMail ? '' : String(d.tempPassword || inner.tempPassword || (shown && shown[1]) || '') };
+  }
+  if (/登録済|既に登録|すでに登録|email_taken|exists|duplicate/i.test(err)) return { state: 'already' };
+  return { state: 'failed', error: err.trim().slice(0, 120) };
+}
+
+function memberCanUse_(m, site) { return m.state === '許可' && (!m.sites.length || m.sites.indexOf(site) >= 0); }
+
+/** まだ案内していない申し込みを取り出し、二重に送らないよう先に印を付ける（ロック中に呼ぶこと） */
+function takeIssueJobs_(email, max) {
+  const sheet = accessSheet_('members');
+  const jobs = [];
+  getAccess_().members.forEach(function (m) {
+    if (email && m.email !== email) return;
+    const todo = m.asked.filter(function (s) { return memberCanUse_(m, s) && m.issued.indexOf(s) < 0; }).slice(0, Math.max(0, max - jobs.length));
+    if (!todo.length) return;
+    sheet.getRange(m.row, 8).setValue(m.issued.concat(todo).join(', '));
+    todo.forEach(function (s) { jobs.push({ email: m.email, name: m.name, site: s }); });
+  });
+  SpreadsheetApp.flush(); // サイト側が「許可」を読めるように、先に書き込みを終わらせる
+  return jobs;
+}
+
+/** 申し込み先のサイトへ登録の続きを送り、本人にメールで知らせる */
+function issueAccounts_(jobs) {
+  const results = jobs.map(function (j) {
+    return { email: j.email, site: j.site, again: !!j.again, name: j.name, state: 'guide', password: '', error: '' };
+  });
+  const auto = results.filter(function (r) { return REGISTER_SITES[r.site] && REGISTER_SITES[r.site][1] && REGISTER_MANUAL.indexOf(r.site) < 0; });
+  if (auto.length) {
+    const requests = auto.map(function (r) {
+      return {
+        url: 'https://script.google.com/macros/s/' + REGISTER_SITES[r.site][1] + '/exec',
+        method: 'post', contentType: 'text/plain;charset=utf-8', muteHttpExceptions: true,
+        payload: JSON.stringify(registerBody_(r.site, r.email, String(r.name || '').slice(0, 16) || r.email.split('@')[0].slice(0, 16))),
+      };
+    });
+    let replies = null;
+    try { replies = UrlFetchApp.fetchAll(requests); } catch (e) { console.warn('登録の続きを送れませんでした: ' + e.message); }
+    auto.forEach(function (r, i) {
+      const x = replies ? readRegisterReply_(replies[i].getContentText()) : { state: 'failed', error: 'サイトにつながりませんでした' };
+      r.state = x.state; r.password = x.password || ''; r.error = x.error || '';
+    });
+  }
+  return results.map(function (r) {
+    let mailed = true;
+    // 登録済みの人には、送り直しを頼んだときだけ知らせる
+    if (r.state !== 'already' || r.again) {
+      try { sendApprovedMail_(r); } catch (e) { mailed = false; console.warn('許可のお知らせを送れませんでした: ' + e.message); }
+    }
+    return { site: r.site, state: r.state, error: r.error, mailed: mailed }; // 仮パスワードは画面に返さない
+  });
+}
+
+function siteTitle_(site) { return (REGISTER_SITES[site] && REGISTER_SITES[site][0]) || site; }
+function siteUrl_(site) { return 'https://kenken6291.github.io/' + site + '/'; }
+
+function sendApprovedMail_(r) {
+  const body = ['「' + siteTitle_(r.site) + '」の会員登録が許可されました。', ''];
+  if (r.state === 'sent') {
+    if (r.password) body.push('仮パスワード： ' + r.password, '', '次のページを開き、メールアドレスと仮パスワードでログインしてください。');
+    else body.push('仮パスワードは、このメールとは別に、サイトから届きます。', '届いたら次のページを開き、メールアドレスと仮パスワードでログインしてください。');
+    body.push(siteUrl_(r.site), '', '仮パスワードには期限があります。届いたら早めにログインしてください。',
+      '届かないときや期限が切れたときは、ログイン画面の「パスワードを忘れた方」から、仮パスワードを再発行してください。');
+  } else if (r.state === 'already') {
+    body.push('すでに会員登録が済んでいます。', 'ログイン画面の「パスワードを忘れた方」から、仮パスワードを再発行してください。', siteUrl_(r.site));
+  } else {
+    body.push('お手数ですが、次のページから、もう一度「新規登録」をしてください。今度は仮パスワードがすぐに届きます。', siteUrl_(r.site));
+  }
+  body.push('', '※ 迷惑メールフォルダもご確認ください。', '※ お心当たりがない場合は、このメールを破棄してください。');
+  MailApp.sendEmail({ to: r.email, subject: '【' + siteTitle_(r.site) + '】会員登録が許可されました', body: body.join('\n'), name: siteTitle_(r.site) });
+}
+
+/** 「許可待ち」になった人に、受け付けたことを知らせる（1人1回。本人が書いた文字はメールに入れない） */
+function sendReceipts_() {
+  const props = PropertiesService.getScriptProperties();
+  const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+  const sent = String(props.getProperty('RECEIPT_MAILS') || '').split('|');
+  let count = sent[0] === today ? Number(sent[1]) || 0 : 0;
+  const sheet = accessSheet_('members');
+  getAccess_().members.forEach(function (m) {
+    if (m.state !== '申請中' || m.receipt || !m.asked.length || count >= MAX_RECEIPT_MAILS_PER_DAY) return;
+    sheet.getRange(m.row, 9).setValue(today);
+    count++;
+    props.setProperty('RECEIPT_MAILS', today + '|' + count);
+    const title = m.asked.map(siteTitle_).join('」「');
+    try {
+      MailApp.sendEmail({
+        to: m.email, name: siteTitle_(m.asked[0]), subject: '【' + siteTitle_(m.asked[0]) + '】会員登録の申し込みを受け付けました（許可待ち）',
+        body: ['「' + title + '」への会員登録の申し込みを受け付けました。', '', '今の状態： 許可待ち', '',
+          'このサイトの会員登録は、管理者の許可が必要です。', '許可されると、ログインの方法をメールでお知らせします。それまでお待ちください。',
+          'もう一度登録したり、仮パスワードを再発行したりする必要はありません。', '', '※ お心当たりがない場合は、このメールを破棄してください。'].join('\n'),
+      });
+    } catch (e) { console.warn('許可待ちのお知らせを送れませんでした: ' + e.message); }
+  });
+}
+
+/** 5分ごとに実行。許可待ちのお知らせ、管理者へのお知らせ、シートで直接「許可」にした人への仮パスワード発行をします。 */
+function checkRequests() {
+  const ss = getLogSpreadsheet_();
+  if (!ss || !ss.getSheetByName(ACCESS_SHEETS.members[0])) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return;
+  let jobs = [];
+  try {
+    sendReceipts_();
+    notifyRequests_();
+    jobs = takeIssueJobs_('', 10);
+  } finally {
+    lock.releaseLock();
+  }
+  if (jobs.length) issueAccounts_(jobs);
 }
 
 function maskApiKey_(key) {

@@ -4,6 +4,8 @@
 
   // 更新したら先頭に1件足す。先頭が現在のバージョンになる（index.html の ?v= も同じ番号にする）
   const VERSIONS = [
+    { v: "2.6.0", date: "2027-01-01", notes: ["GitHub を更新すると、GAS にも自動で反映されるように変更"] },
+    { v: "2.5.0", date: "2027-01-01", notes: ["許可すると、止まっていた仮パスワードを自動で発行", "申し込んだ人に「許可待ち」をメールでお知らせ（最大5分後）", "仮パスワードの案内の送り直し"] },
     { v: "2.4.0", date: "2026-12-31", notes: ["「許可の管理」を追加（会員登録の申し込みの許可・拒否、許可する人の一覧、使えるサイトの指定）", "サイトごとの1日の上限を画面から変更", "新しい申し込みをメールでお知らせ"] },
     { v: "2.3.0", date: "2026-12-31", notes: ["「1日の動き（分単位）」を追加（1分〜1時間ごとのグラフと表、呼び出し1回ごとの一覧、CSV保存、自動更新）"] },
     { v: "2.2.0", date: "2026-12-31", notes: ["「増えた原因を調べる」を追加（サイト・処理・モデル別に、ふだんとの差を表示）", "1日の利用料が基準を超えたらメールでお知らせ", "Google の請求額との照合と、記録の設置状況を追加", "Gemini の新しい呼び出し方（interactions）の記録に対応"] },
@@ -879,7 +881,7 @@
       if (/payload が指定/.test(err.message)) throw new Error("GAS が古いバージョンのままです。新しい Code.gs を貼り付け、新バージョンでデプロイしてください。");
       throw err;
     }
-    if (!d.members) throw new Error("GAS が古いバージョンのままです。新しい Code.gs でデプロイし直してください。");
+    if (!d.members || (d.members[0] && !d.members[0].issued)) throw new Error("GAS が古いバージョンのままです。新しい Code.gs でデプロイし直してください。");
     return d;
   }
 
@@ -904,9 +906,24 @@
   // 保存中はボタンを止め、終わったら最新の一覧で描き直す
   async function saveAccess(body, done, buttons) {
     buttons.forEach((b) => { b.disabled = true; });
-    try { access = await accessCall(body); renderAccess(); sayAccess(done, true); return ""; }
-    catch (err) { return err.message; }
+    $("accessMsg").className = "msg"; $("accessMsg").textContent = "処理しています…";
+    try {
+      access = await accessCall(body);
+      renderAccess();
+      const r = access.results || [];
+      sayAccess([done, ...r.map(resultText)].join("\n"), r.every((x) => x.mailed && !x.error));
+      return "";
+    }
+    catch (err) { sayAccess(""); return err.message; }
     finally { buttons.forEach((b) => { b.disabled = false; }); }
+  }
+
+  // 許可したあと、本人に何が届いたか
+  function resultText(r) {
+    if (!r.mailed) return r.site + "：本人へのメールを送れませんでした。「変更」から送り直してください。";
+    if (r.state === "sent") return r.site + "：仮パスワードを発行し、本人に知らせました。";
+    if (r.state === "already") return r.site + "：すでに会員登録が済んでいます。";
+    return r.site + "：本人に「もう一度登録してください」とメールしました。" + (r.error ? "（自動で発行できなかった理由：" + r.error + "）" : "");
   }
 
   function renderBadge() {
@@ -926,7 +943,7 @@
       const act = (label, cls, state, sites) => {
         const b = el("button", { type: "button", class: cls, onclick: async () => {
           const err = await saveAccess({ action: "saveMember", email: m.email, name: m.name, memo: m.memo, state, sites },
-            state === "許可" ? (m.name || m.email) + " さんを許可しました。本人に、もう一度登録するよう伝えてください。" : m.email + " を拒否しました。", [...row.querySelectorAll("button")]);
+            state === "許可" ? (m.name || m.email) + " さんを許可しました。" : m.email + " を拒否しました。", [...row.querySelectorAll("button")]);
           if (err) sayAccess(err);
         } }, label);
         return b;
@@ -951,7 +968,8 @@
     $("memberTable").replaceChildren(
       el("thead", {}, el("tr", {}, ...["名前・メールアドレス", "状態", "使えるサイト", "メモ", ""].map((h) => el("th", {}, h)))),
       el("tbody", {}, ...(list.length ? list.map((m) => el("tr", {},
-        el("td", {}, el("b", {}, m.name || "（名前なし）"), el("div", { class: "mail" }, m.email)),
+        el("td", {}, el("b", {}, m.name || "（名前なし）"), el("div", { class: "mail" }, m.email),
+          m.state === "許可" && m.issued.length ? el("div", { class: "mail" }, "案内済み：" + m.issued.join("、")) : null),
         el("td", {}, el("span", { class: "state " + STATE_CLASS[m.state] }, m.state)),
         el("td", { class: "wrapcell" }, m.state === "許可" ? siteText(m.sites) : "—"),
         el("td", { class: "wrapcell memo" }, m.memo),
@@ -1000,6 +1018,16 @@
       const c = el("input", { type: "checkbox", value: s });
       c.checked = !!m && m.sites.includes(s);
       return el("label", {}, c, " " + s);
+    }));
+    const resend = m && m.state === "許可" ? m.asked.filter((s) => !m.sites.length || m.sites.includes(s)) : [];
+    $("mGuide").hidden = !resend.length;
+    $("mGuideList").replaceChildren(...resend.map((s) => {
+      const b = el("button", { type: "button", class: "ghost small", onclick: async () => {
+        $("mMsg").textContent = "";
+        const err = await saveAccess({ action: "resendGuide", email: m.email, site: s }, (m.name || m.email) + " さんに案内を送り直しました。", [b, $("mSave"), $("mDelete")]);
+        if (err) $("mMsg").textContent = err; else $("memberDlg").close();
+      } }, "送り直す");
+      return el("div", { class: "guide" }, el("span", {}, s), b);
     }));
     $("mDelete").hidden = !m;
     $("mDelete").textContent = "一覧から削除";
@@ -1082,18 +1110,26 @@
   function demoAccess(b) {
     if (!demoStore) demoStore = {
       members: [
-        { email: "hanako@example.com", state: "許可", sites: [], name: "花子（サンプル）", asked: [], at: "2026-12-20 10:00", memo: "家族" },
-        { email: "taro@example.com", state: "許可", sites: ["camp-shiori", "kumap"], name: "太郎（サンプル）", asked: ["camp-shiori"], at: "2026-12-22 18:30", memo: "キャンプ仲間" },
-        { email: "jiro@example.com", state: "申請中", sites: [], name: "次郎（サンプル）", asked: ["nokori-mono2"], at: "2026-12-31 09:12", memo: "" },
+        { email: "hanako@example.com", state: "許可", sites: [], name: "花子（サンプル）", asked: [], issued: [], at: "2026-12-20 10:00", memo: "家族" },
+        { email: "taro@example.com", state: "許可", sites: ["camp-shiori", "kumap"], name: "太郎（サンプル）", asked: ["camp-shiori"], issued: ["camp-shiori"], at: "2026-12-22 18:30", memo: "キャンプ仲間" },
+        { email: "jiro@example.com", state: "申請中", sites: [], name: "次郎（サンプル）", asked: ["nokori-mono2"], issued: [], at: "2026-12-31 09:12", memo: "" },
       ],
       limits: [{ site: "*", calls: 300, yen: 200, memo: "ほかのすべてのサイト" }, { site: "shosetsu-kobo", calls: 500, yen: 500, memo: "長い小説を作るため多め" }],
     };
     const put = (list, key, item) => { const i = list.findIndex((x) => x[key] === item[key]); if (i < 0) list.push(item); else list[i] = { ...list[i], ...item }; };
-    if (b.action === "saveMember") put(demoStore.members, "email", { asked: [], at: "2026-12-31 12:00", ...(demoStore.members.find((m) => m.email === b.email) || {}), email: b.email, state: b.state, sites: b.sites, name: b.name, memo: b.memo });
+    if (b.action === "saveMember") put(demoStore.members, "email", { asked: [], issued: [], at: "2026-12-31 12:00", ...(demoStore.members.find((m) => m.email === b.email) || {}), email: b.email, state: b.state, sites: b.sites, name: b.name, memo: b.memo });
+    let results = [];
+    if (b.action === "saveMember") {
+      const m = demoStore.members.find((x) => x.email === b.email);
+      const todo = m.state === "許可" ? m.asked.filter((s) => !m.issued.includes(s) && (!m.sites.length || m.sites.includes(s))) : [];
+      m.issued = m.issued.concat(todo);
+      results = todo.map((site) => ({ site, state: "sent", mailed: true }));
+    }
+    if (b.action === "resendGuide") results = [{ site: b.site, state: "already", mailed: true }];
     if (b.action === "deleteMember") demoStore.members = demoStore.members.filter((m) => m.email !== b.email);
     if (b.action === "saveLimit") put(demoStore.limits, "site", { site: b.site, calls: b.calls, yen: b.yen, memo: b.memo });
     if (b.action === "deleteLimit") demoStore.limits = demoStore.limits.filter((l) => l.site !== b.site);
-    return demoStore;
+    return { ...demoStore, results };
   }
 
   /* ---------- サイトを追加 ---------- */
