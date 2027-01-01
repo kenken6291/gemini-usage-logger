@@ -1,0 +1,32 @@
+name: GAS に自動反映
+
+on:
+  push:
+    branches: [main]
+    paths: ["gas/Code.gs"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-gas
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 文法を確認
+        run: cp gas/Code.gs "$RUNNER_TEMP/code.js" && node --check "$RUNNER_TEMP/code.js"
+      - name: Apps Script に反映
+        run: node .github/scripts/deploy-gas.mjs
+        env:
+          GAS_SCRIPT_ID: 1jgtlb3m7rIomh4IwckFCdiOT96H4blDFdWSoUwA3q3JXVQPlLD1LWVey # Apps Script の「プロジェクトの設定」にある ID（これだけでは編集できない）
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' }}

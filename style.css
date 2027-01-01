@@ -215,3 +215,6 @@ fieldset { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; } legend { fon
   #limitTable td:nth-child(4):not(:empty)::before { content: "今日: "; color: var(--muted); }
   #limitTable td:last-child { grid-column: 2; grid-row: 1 / span 3; align-self: center; }
 }
+#accessMsg { white-space: pre-line; }
+.guide { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 4px 0; overflow-wrap: anywhere; }
+#mGuide p.muted { margin: 0 0 6px; } #mGuide .field { margin-bottom: 0; }
