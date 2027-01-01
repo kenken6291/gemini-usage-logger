@@ -95,7 +95,7 @@ function doPost(e) {
       return json_(setBilling_(body.month, body.amount));
     }
     // 許可の管理（会員登録の許可リストと、サイトごとの1日の上限）
-    if (['getAccess', 'saveMember', 'deleteMember', 'saveLimit', 'deleteLimit', 'resendGuide', 'testLine'].indexOf(body.action) >= 0) {
+    if (['getAccess', 'saveMember', 'deleteMember', 'saveLimit', 'deleteLimit', 'resendGuide'].indexOf(body.action) >= 0) {
       checkPin_(body.pin);
       return json_(accessAction_(body));
     }
@@ -596,7 +596,6 @@ function accessAction_(body) {
     saveLimit: accessSaveLimit_,
     deleteLimit: accessDeleteLimit_,
     resendGuide: function () {},
-    testLine: accessTestLine_,
   }[body.action];
   let jobs = [];
   let access = null;
@@ -651,10 +650,8 @@ function accessSites_(v) {
 }
 
 function getAccess_() {
-  const props = PropertiesService.getScriptProperties();
   return {
     ok: true,
-    lineReady: !!(props.getProperty('LINE_CHANNEL_ACCESS_TOKEN') && props.getProperty('LINE_USER_ID')),
     members: accessRows_('members').map(function (x) {
       const r = x.v;
       const state = String(r[1]).trim();
@@ -731,7 +728,7 @@ function accessDeleteLimit_(b) {
     .forEach(function (x) { sheet.deleteRow(x.no); });
 }
 
-/** 見張り（checkRequests）から呼ばれ、新しい登録の申し込みを LINE とメールで知らせます。 */
+/** 見張り（checkRequests）から呼ばれ、新しい登録の申し込みをメールで知らせます。 */
 function notifyRequests_() {
   try {
     const props = PropertiesService.getScriptProperties();
@@ -755,9 +752,7 @@ function notifyRequests_() {
       }).join('\n') + (fresh.length > 20 ? '\n…ほか' + (fresh.length - 20) + '件' : '') +
         '\n\n許可するか選んでください。許可すると、本人に仮パスワードが届きます。\n' + ACCESS_PAGE_URL;
       const title = '会員登録の申し込みが' + fresh.length + '件あります';
-      const line = sendLine_('【許可申請】' + title + '\n\n' + text);
-      if (line.error) console.warn('LINE に送れませんでした: ' + line.error);
-      MailApp.sendEmail(alertEmail_(), '【Gemini検針票】' + title, text + (line.error ? '\n\n※ LINE には送れませんでした: ' + line.error : ''));
+      MailApp.sendEmail(alertEmail_(), '【Gemini検針票】' + title, text);
     }
     const next = JSON.stringify(keys);
     if (next !== JSON.stringify(seen)) props.setProperty('ACCESS_NOTIFIED_KEYS', next);
@@ -767,44 +762,6 @@ function notifyRequests_() {
 }
 
 const ACCESS_PAGE_URL = 'https://kenken6291.github.io/gemini-usage-logger/#access';
-const MAX_LINE_PER_DAY = 15; // 無料プランの通数（月200通）を、いたずらで使い切られないようにする
-
-/** 自分の LINE に送る。スクリプト プロパティ LINE_CHANNEL_ACCESS_TOKEN と LINE_USER_ID が両方あるときだけ。 */
-function sendLine_(text) {
-  const props = PropertiesService.getScriptProperties();
-  const token = String(props.getProperty('LINE_CHANNEL_ACCESS_TOKEN') || '').trim();
-  const user = String(props.getProperty('LINE_USER_ID') || '').trim();
-  if (!token && !user) return { ok: false, off: true };
-  if (!token) return { ok: false, error: 'スクリプト プロパティ LINE_CHANNEL_ACCESS_TOKEN がありません' };
-  if (!/^U[0-9a-f]{32}$/.test(user)) return { ok: false, error: 'LINE_USER_ID が正しくありません（U で始まる33文字。LINE の ID とは別のものです）' };
-
-  const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
-  const sent = String(props.getProperty('LINE_SENT') || '').split('|');
-  const count = sent[0] === today ? Number(sent[1]) || 0 : 0;
-  if (count >= MAX_LINE_PER_DAY) return { ok: false, error: '1日の上限（' + MAX_LINE_PER_DAY + '通）に達しました' };
-  try {
-    const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
-      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-      headers: { Authorization: 'Bearer ' + token },
-      payload: JSON.stringify({ to: user, messages: [{ type: 'text', text: String(text).slice(0, 4500) }] }),
-    });
-    const code = res.getResponseCode();
-    if (code === 200) { props.setProperty('LINE_SENT', today + '|' + (count + 1)); return { ok: true }; }
-    if (code === 401) return { ok: false, error: 'LINE_CHANNEL_ACCESS_TOKEN が正しくないか、無効になっています' };
-    if (code === 400) return { ok: false, error: 'LINE_USER_ID が、この公式アカウントのものではないようです' };
-    if (code === 429) return { ok: false, error: 'LINE の今月の無料通数を使い切ったか、送る間隔が短すぎます' };
-    return { ok: false, error: 'LINE から HTTP ' + code + ' が返りました' };
-  } catch (e) {
-    return { ok: false, error: 'LINE につながりませんでした' };
-  }
-}
-
-/** 画面の「LINE に試しに送る」 */
-function accessTestLine_() {
-  const r = sendLine_('【テスト】Gemini 検針票から送っています。\n会員登録の申し込みがあると、ここに届きます。\n' + ACCESS_PAGE_URL);
-  if (r.off) throw new Error('まだ設定されていません。スクリプト プロパティ LINE_CHANNEL_ACCESS_TOKEN と LINE_USER_ID を追加してください。');
-  if (!r.ok) throw new Error('LINE に送れませんでした。' + r.error + '。');
-}
 
 /* ========== 許可したら、止めていた登録の続きを行う ==========
  * 許可された人の登録を、申し込み先のサイトの GAS にもう一度送ります。サイト側がいつもどおり会員を作り、仮パスワードを送ります。
