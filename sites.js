@@ -88,4 +88,13 @@ window.GEMINI_SITES = [
   {"name": "yoyaku-kanri", "updated": "2026-11-20"},
   {"name": "yoyaku-matome", "updated": "2026-12-19"},
   {"name": "yuru-tsuna", "updated": "2026-12-20"},
+  {"name": "ai-douga-henshu", "updated": "2027-01-02"},
+  {"name": "ai-katsuyo-shindan", "updated": "2027-01-02"},
+  {"name": "CycleNavi", "updated": "2027-01-02"},
+  {"name": "job-jusho-henkan", "updated": "2027-01-02"},
+  {"name": "kakushite-photo", "updated": "2027-01-02"},
+  {"name": "kyou-nani-shiyou", "updated": "2027-01-02"},
+  {"name": "sedaikan-honyakuki", "updated": "2027-01-02"},
+  {"name": "streetview-reunion3", "updated": "2027-01-02"},
+  {"name": "uta-tsukuru", "updated": "2027-01-02"},
 ];

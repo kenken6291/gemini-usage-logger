@@ -554,7 +554,7 @@ function checkAlerts() {
   const top = rows.slice().sort(function (a, b) { return b.usd - a.usd; }).slice(0, 5).map(function (r, i) {
     return (i + 1) + '. ' + r.site + '　' + Math.round(r.usd * usage.usdJpy) + '円　' + r.calls + '回\n   モデル: ' + r.model + '\n   処理: ' + (r.process || '（記録なし）');
   });
-  MailApp.sendEmail(alertEmail_(), '【Gemini検針票】今日の利用料が' + Math.round(total) + '円になりました',
+  siteMail_(alertEmail_(), '【Gemini検針票】今日の利用料が' + Math.round(total) + '円になりました',
     '今日（' + today + '）の推定利用料が、お知らせの基準（' + limit + '円）を超えました。\n\n' +
     '■ 多い順\n' + top.join('\n') + '\n\n' +
     '止めたいときは、該当サイトの GAS の「トリガー」を削除するか、APIキーを外してください。\n' +
@@ -761,7 +761,7 @@ function notifyRequests_() {
       }).join('\n') + (fresh.length > 20 ? '\n…ほか' + (fresh.length - 20) + '件' : '') +
         '\n\n許可するか選んでください。許可すると、本人に仮パスワードが届きます。\n' + ACCESS_PAGE_URL;
       const title = '会員登録の申し込みが' + fresh.length + '件あります';
-      MailApp.sendEmail(alertEmail_(), '【Gemini検針票】' + title, text);
+      siteMail_(alertEmail_(), '【Gemini検針票】' + title, text);
     }
     const next = JSON.stringify(keys);
     if (next !== JSON.stringify(seen)) props.setProperty('ACCESS_NOTIFIED_KEYS', next);
@@ -862,6 +862,24 @@ const REGISTER_SITES = {
   'yoyaku-kanri': ['ReserveHub', 'AKfycbyHEXDFabdlHF0T9d4TkamZtJ-kx6w0aAyxgwXn4XnA3ndruwPXAtqrlwJUd8UOiApr'],
   'yoyaku-matome': ['予約まとめ帳', 'AKfycbz6oHWHMvakZTyhbEAEQSxENb9_eIB31WPeR9ntGp3MjrRGPtB1efHicOOcM9lBgqYZ'],
   'yuru-tsuna': ['ゆるつな', 'AKfycbyJIK74W42IjCbjSqOjvdksAIij0slhWIzDcpR0h7laAmOpWFB40V6VrROC2463r01A3A'],
+  // 2027-01-02 追加。許可すると、もう一度登録してもらう案内が届くサイト
+  'ai-douga-henshu': ['AI動画編集スタジオ', ''],
+  'ai-katsuyo-shindan': ['AI活用診断', ''],
+  'circle-board': ['サークル内掲示板', ''],
+  'circle-schedule-sync': ['チーム掲示板', ''],
+  'CycleNavi': ['CycleNavi', ''],
+  'history-of-city': ['私の街の歴史', ''],
+  'jibun-nenpyo': ['人生の棚卸し年表', ''],
+  'job-jusho-henkan': ['ジョブ・住所 変換ツール', ''],
+  'kakushite-photo': ['かくしてフォト', ''],
+  'kyou-nani-shiyou': ['今日は何をしよう', ''],
+  'oishii-ippai': ['美味しい1杯', ''],
+  'sedaikan-honyakuki': ['昭和・平成・令和・Z翻訳機', ''],
+  'streetview-reunion3': ['あの場所の今', ''],
+  'teams-meeting-timer': ['会議タイマー', ''],
+  'uta-tsukuru': ['うたつくる', ''],
+  'video-pin-map': ['MapTube', ''],
+  'virtual-tryon-users': ['かんたん仮想試着', ''],
 };
 const REGISTER_MANUAL = ['gokinjo-marche', 'omiai-keiko', 'machi-no-kataribu', 'yuru-tsuna', 'sekai-zatsudan', 'obsidian-daily-poster', 'pet-translator'];
 const MAX_RECEIPT_MAILS_PER_DAY = 20; // 「許可待ち」メールの1日の最大通数（いたずらで他人に大量送信されるのを防ぐ）
@@ -960,7 +978,7 @@ function issueAccounts_(jobs) {
 }
 
 function siteTitle_(site) { return (REGISTER_SITES[site] && REGISTER_SITES[site][0]) || site; }
-function siteUrl_(site) { return 'https://kenken6291.github.io/' + site + '/'; }
+function siteUrl_(site) { return 'https://kenken6291.github.io/' + site + '/' + (site === 'circle-schedule-sync' ? 'account.html' : ''); }
 
 function sendApprovedMail_(r) {
   const body = ['「' + siteTitle_(r.site) + '」の会員登録が許可されました。', ''];
@@ -975,7 +993,7 @@ function sendApprovedMail_(r) {
     body.push('お手数ですが、次のページから、もう一度「新規登録」をしてください。今度は仮パスワードがすぐに届きます。', siteUrl_(r.site));
   }
   body.push('', '※ 迷惑メールフォルダもご確認ください。', '※ お心当たりがない場合は、このメールを破棄してください。');
-  MailApp.sendEmail({ to: r.email, subject: '【' + siteTitle_(r.site) + '】会員登録が許可されました', body: body.join('\n'), name: siteTitle_(r.site) });
+  siteMail_({ to: r.email, subject: '【' + siteTitle_(r.site) + '】会員登録が許可されました', body: body.join('\n'), name: siteTitle_(r.site) });
 }
 
 /** 「許可待ち」になった人に、受け付けたことを知らせる（1人1回。本人が書いた文字はメールに入れない） */
@@ -993,7 +1011,7 @@ function sendReceipts_() {
     props.setProperty('RECEIPT_MAILS', today + '|' + count);
     const title = waiting.map(siteTitle_).join('」「');
     try {
-      MailApp.sendEmail({
+      siteMail_({
         to: m.email, name: siteTitle_(waiting[0]), subject: '【' + siteTitle_(waiting[0]) + '】会員登録の申し込みを受け付けました（許可待ち）',
         body: ['「' + title + '」への会員登録の申し込みを受け付けました。', '', '今の状態： 許可待ち', '',
           'このサイトの会員登録は、管理者の許可が必要です。', '許可されると、ログインの方法をメールでお知らせします。それまでお待ちください。',
@@ -1038,4 +1056,54 @@ function test_callGeminiWithLog() {
     },
   });
   Logger.log(JSON.stringify(res).slice(0, 300));
+}
+
+/* =========================================================
+ * メールの差出人（スクリプトプロパティ MAIL_FROM で指定）
+ *   - 実行アカウントの Gmail に「他のメールアドレス」として登録・確認済みのアドレスだけ使えます
+ *   - 未設定・未登録のときは、これまでどおりの差出人で送ります（会員登録は止まりません）
+ *   - 貼り付け後、testMailFrom を1回実行して権限を承認してからデプロイしてください
+ * ======================================================= */
+const SITE_MAIL_FROM_DEFAULT = '';
+
+/** sendEmail と同じ使い方。オブジェクト1つでも、宛先・件名・本文・オプションの順でも渡せる */
+function siteMail_(to, subject, body, options) {
+  const mail = to && typeof to === 'object' ? Object.assign({}, to) : Object.assign({ to: to, subject: subject, body: body }, options || {});
+  const from = siteMailFrom_();
+  const opts = Object.assign({}, mail);
+  ['to', 'subject', 'body'].forEach(function (k) { delete opts[k]; });
+  if (!from) return MailApp['sendEmail'](mail);
+  opts.from = from;
+  // GmailApp は絵文字が化けるため、件名と本文からは外し、HTML では文字参照にする
+  const plain = function (s) { return String(s == null ? '' : s).replace(/[\u{10000}-\u{10FFFF}]\uFE0F?/gu, ''); };
+  if (opts.htmlBody) opts.htmlBody = String(opts.htmlBody).replace(/[\u{10000}-\u{10FFFF}]/gu, function (c) { return '&#' + c.codePointAt(0) + ';'; });
+  return GmailApp['sendEmail'](mail.to, plain(mail.subject), plain(mail.body), opts);
+}
+
+/** MAIL_FROM が差出人として使えればそのアドレス、使えなければ '' */
+function siteMailFrom_() {
+  const want = String(PropertiesService.getScriptProperties().getProperty('MAIL_FROM') || SITE_MAIL_FROM_DEFAULT).trim().toLowerCase();
+  if (!want) return '';
+  try {
+    const hit = GmailApp.getAliases().filter(function (a) { return String(a).trim().toLowerCase() === want; })[0];
+    if (hit) return hit;
+    console.warn('MAIL_FROM が Gmail の差出人に登録されていないため、実行アカウントのアドレスで送ります');
+  } catch (e) {
+    console.warn('MAIL_FROM を確認できないため、実行アカウントのアドレスで送ります: ' + e);
+  }
+  return '';
+}
+
+/** エディタから実行：権限を承認し、MAIL_FROM が使えれば、そのアドレスあてにテストメールを送る */
+function testMailFrom() {
+  const want = String(PropertiesService.getScriptProperties().getProperty('MAIL_FROM') || SITE_MAIL_FROM_DEFAULT).trim();
+  const aliases = GmailApp.getAliases();
+  if (!want) { Logger.log('MAIL_FROM は未設定です。実行アカウントのアドレスで送ります。使える差出人：' + (aliases.join('、') || 'なし')); return; }
+  const from = siteMailFrom_();
+  if (!from) {
+    Logger.log('MAIL_FROM は差出人として使えないため、実行アカウントのアドレスで送ります（MAIL_FROM が実行アカウント自身なら、このままで問題ありません）。使える差出人：' + (aliases.join('、') || 'なし'));
+    return;
+  }
+  siteMail_(want, '差出人のテスト', 'このメールの差出人が MAIL_FROM のアドレスなら設定完了です。');
+  Logger.log('OK：差出人 ' + from + ' でテストメールを送りました');
 }
